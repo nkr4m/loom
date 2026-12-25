@@ -1,0 +1,5 @@
+com\loom\common\exception\LoomException.class
+com\loom\common\model\BatchPolicy.class
+com\loom\common\model\SagaNodeState.class
+com\loom\common\model\ExecutionMode.class
+com\loom\common\model\FailurePolicy.class

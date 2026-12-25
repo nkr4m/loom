@@ -1,0 +1,11 @@
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\api\impl\DefaultLoomClient.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\api\LoomClient.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\api\SagaNodeBuilder.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\api\SagaTask.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\api\TaskResult.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\engine\SagaCompensationEngine.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\engine\SagaExecutionEngine.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\engine\SagaTaskRegistry.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\model\SagaNode.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\repository\SagaNodeRepository.java
+C:\code-space\loom\loom-saga\src\java\com\loom\saga\repository\SagaNodeStore.java

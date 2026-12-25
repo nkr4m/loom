@@ -1,0 +1,12 @@
+com\loom\saga\repository\SagaNodeStore.class
+com\loom\saga\engine\SagaTaskRegistry.class
+com\loom\saga\engine\SagaExecutionEngine.class
+com\loom\saga\model\SagaNode.class
+com\loom\saga\api\LoomClient.class
+com\loom\saga\api\TaskResult.class
+com\loom\saga\engine\SagaCompensationEngine.class
+com\loom\saga\api\SagaTask.class
+com\loom\saga\repository\SagaNodeRepository.class
+com\loom\saga\api\impl\DefaultLoomClient.class
+com\loom\saga\api\SagaNodeBuilder.class
+com\loom\saga\engine\SagaExecutionEngine$1.class
