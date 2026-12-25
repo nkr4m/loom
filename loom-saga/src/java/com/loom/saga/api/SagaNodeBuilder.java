@@ -52,6 +52,10 @@ public class SagaNodeBuilder {
             int maxRetries) {
         Objects.requireNonNull(childId, "childId must not be null");
         Objects.requireNonNull(nodeType, "nodeType must not be null");
+        if (childId.isBlank() || childId.contains(SagaNode.PATH_DELIMITER)) {
+            throw new IllegalArgumentException(
+                    "childId must not be blank or contain '" + SagaNode.PATH_DELIMITER + "'");
+        }
 
         String childPathKey = parentPathKey + SagaNode.PATH_DELIMITER + childId;
         int sequenceOrder = children.size();

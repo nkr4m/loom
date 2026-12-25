@@ -2,6 +2,8 @@ package com.loom.saga.repository;
 
 import com.loom.common.model.SagaNodeState;
 import com.loom.saga.model.SagaNode;
+
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -9,6 +11,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,9 +20,6 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
 
     Optional<SagaNode> findByPathKey(String pathKey);
 
-    /**
-     * Fetches immediate children of a parent in exact insertion order (for SEQUENTIAL batches).
-     */
     @Query("SELECT s FROM SagaNode s " +
            "WHERE s.pathKey LIKE CONCAT(:parentPathKey, '::%') " +
            "AND s.depth = :childDepth " +
@@ -29,10 +29,6 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
             @Param("childDepth") int childDepth
     );
 
-    /**
-     * Fetches all descendants of an ancestor in a specific state, ordered deepest-first
-     * and reverse-sequence so leaf items compensate before their parent batches.
-     */
     @Query("SELECT s FROM SagaNode s " +
            "WHERE s.pathKey LIKE CONCAT(:ancestorPathKey, '::%') " +
            "AND s.state = :state " +
@@ -42,9 +38,6 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
             @Param("state") SagaNodeState state
     );
 
-    /**
-     * Fetches the root node and its entire descendant hierarchy.
-     */
     @Query("SELECT s FROM SagaNode s " +
            "WHERE s.pathKey = :rootPathKey " +
            "OR s.pathKey LIKE CONCAT(:rootPathKey, '::%') " +
@@ -52,11 +45,11 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
     List<SagaNode> findWorkflowTree(@Param("rootPathKey") String rootPathKey);
 
     /**
-     * Atomic Compare-And-Swap (CAS) state transition.
-     * Returns 1 if claimed, 0 if another thread already transitioned this node.
+     * Atomic CAS state transition that clears any active lease (used for terminal/abort transitions).
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE SagaNode s SET s.state = :targetState, s.version = s.version + 1, s.updatedAt = :now " +
+    @Query("UPDATE SagaNode s SET s.state = :targetState, s.lockedBy = null, s.leaseExpiresAt = null, " +
+           "s.version = s.version + 1, s.updatedAt = :now " +
            "WHERE s.pathKey = :pathKey AND s.state = :expectedState")
     int transitionStateAtomically(
             @Param("pathKey") String pathKey,
@@ -66,30 +59,82 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
     );
 
     /**
-     * Atomic CAS state transition that also records an error message.
+     * Atomic CAS transition into an active state (RUNNING or COMPENSATING) while acquiring a lease.
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE SagaNode s SET s.state = :targetState, s.errorMessage = :errorMessage, " +
-           "s.version = s.version + 1, s.updatedAt = :now " +
+    @Query("UPDATE SagaNode s SET s.state = :targetState, s.lockedBy = :workerId, " +
+           "s.leaseExpiresAt = :leaseExpiresAt, s.version = s.version + 1, s.updatedAt = :now " +
            "WHERE s.pathKey = :pathKey AND s.state = :expectedState")
-    int transitionStateWithErrorAtomically(
+    int claimStateWithLease(
             @Param("pathKey") String pathKey,
             @Param("expectedState") SagaNodeState expectedState,
             @Param("targetState") SagaNodeState targetState,
-            @Param("errorMessage") String errorMessage,
+            @Param("workerId") String workerId,
+            @Param("leaseExpiresAt") Instant leaseExpiresAt,
             @Param("now") Instant now
     );
 
     /**
-     * Increments retry_count and stores the latest failure reason during transient retries.
+     * Atomically steals a lease for a node stuck in an active state whose lease has expired
+     * (or is unset, e.g. legacy/manually seeded rows).
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE SagaNode s SET s.retryCount = s.retryCount + 1, s.errorMessage = :errorMessage, " +
+    @Query("UPDATE SagaNode s SET s.lockedBy = :workerId, s.leaseExpiresAt = :leaseExpiresAt, " +
            "s.version = s.version + 1, s.updatedAt = :now " +
-           "WHERE s.pathKey = :pathKey")
-    int recordRetryAttempt(
+           "WHERE s.pathKey = :pathKey AND s.state = :expectedState " +
+           "AND (s.leaseExpiresAt IS NULL OR s.leaseExpiresAt <= :now)")
+    int stealExpiredLease(
             @Param("pathKey") String pathKey,
-            @Param("errorMessage") String errorMessage,
+            @Param("expectedState") SagaNodeState expectedState,
+            @Param("workerId") String workerId,
+            @Param("leaseExpiresAt") Instant leaseExpiresAt,
             @Param("now") Instant now
     );
+
+    /**
+     * Batch-renews leases for all active nodes currently owned by this worker.
+     * Intentionally skips version bump to avoid unnecessary optimistic-lock churn on heartbeats.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE SagaNode s SET s.leaseExpiresAt = :leaseExpiresAt, s.updatedAt = :now " +
+           "WHERE s.pathKey IN :pathKeys AND s.lockedBy = :workerId " +
+           "AND s.state IN (com.loom.common.model.SagaNodeState.RUNNING, " +
+           "com.loom.common.model.SagaNodeState.COMPENSATING)")
+    int renewLeases(
+            @Param("pathKeys") Collection<String> pathKeys,
+            @Param("workerId") String workerId,
+            @Param("leaseExpiresAt") Instant leaseExpiresAt,
+            @Param("now") Instant now
+    );
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE SagaNode s SET s.batchMode = :batchMode, s.maxConcurrency = :maxConcurrency, " +
+           "s.version = s.version + 1, s.updatedAt = :now " +
+           "WHERE s.pathKey = :pathKey")
+    int updateBatchPolicy(
+            @Param("pathKey") String pathKey,
+            @Param("batchMode") String batchMode,
+            @Param("maxConcurrency") Integer maxConcurrency,
+            @Param("now") Instant now
+    );
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE SagaNode s SET s.retryCount = s.retryCount + 1, " +
+           "s.version = s.version + 1, s.updatedAt = :now " +
+           "WHERE s.pathKey = :pathKey")
+    int incrementRetryCount(
+            @Param("pathKey") String pathKey,
+            @Param("now") Instant now
+    );
+
+    /**
+     * Finds root nodes stuck in an active state whose lease has expired (or is unset).
+     */
+    @Query("SELECT s.pathKey FROM SagaNode s " +
+           "WHERE s.depth = 0 " +
+           "AND s.state IN (com.loom.common.model.SagaNodeState.RUNNING, " +
+           "com.loom.common.model.SagaNodeState.COMPENSATING) " +
+           "AND (s.leaseExpiresAt IS NULL OR s.leaseExpiresAt <= :now) " +
+           "ORDER BY s.leaseExpiresAt ASC NULLS FIRST")
+    List<String> findExpiredActiveRoots(@Param("now") Instant now, Pageable pageable);
 }

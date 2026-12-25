@@ -1,0 +1,13 @@
+package com.loom.common.model;
+
+public enum SagaEventType {
+    NODE_CREATED,
+    NODE_STARTED,
+    NODE_RETRIED,
+    NODE_COMPLETED,
+    NODE_FAILED,
+    NODE_ABORTED,
+    COMPENSATION_STARTED,
+    COMPENSATION_COMPLETED,
+    COMPENSATION_FAILED
+}

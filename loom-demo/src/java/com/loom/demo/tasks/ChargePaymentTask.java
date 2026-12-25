@@ -1,5 +1,7 @@
 package com.loom.demo.tasks;
 
+import com.loom.demo.DemoCommerceService;
+import com.loom.demo.DemoTaskPayload;
 import com.loom.saga.api.SagaTask;
 import com.loom.saga.api.TaskResult;
 import com.loom.saga.model.SagaNode;
@@ -7,14 +9,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-
 @Component
 public class ChargePaymentTask implements SagaTask {
 
     private static final Logger log = LoggerFactory.getLogger(ChargePaymentTask.class);
-    private final Set<String> simulatedFirstFailure = ConcurrentHashMap.newKeySet();
+    private final DemoCommerceService commerce;
+
+    public ChargePaymentTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
     public String getNodeType() {
@@ -27,20 +30,24 @@ public class ChargePaymentTask implements SagaTask {
     }
 
     @Override
-    public TaskResult execute(SagaNode node) throws Exception {
-        log.info("[L2 CHARGE] Charging payment: {}", node.getPayload());
-        Thread.sleep(300);
-
-        if (node.getPayload().contains("\"flaky\":true")
-                && simulatedFirstFailure.add(node.getPathKey())) {
+    public TaskResult execute(SagaNode node) {
+        DemoTaskPayload.Payment payment =
+                DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Payment.class);
+        if (commerce.consumeTransientPaymentFailure(payment.orderId(), payment.paymentId())) {
             throw new RuntimeException("Transient 503 from Payment Gateway");
         }
 
+        commerce.chargePayment(payment.orderId(), payment.paymentId());
+        log.info("[L2 CHARGE] Charged payment={} for order={}", payment.paymentId(), payment.orderId());
         return TaskResult.complete();
     }
 
     @Override
     public void compensate(SagaNode node) {
-        log.warn("[L2 REFUND] Refunding payment: {}", node.getPayload());
+        DemoTaskPayload.Payment payment =
+                DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Payment.class);
+        commerce.refundPayment(payment.orderId(), payment.paymentId());
+        log.warn("[L2 REFUND] Refunded payment={} for order={}",
+                payment.paymentId(), payment.orderId());
     }
 }

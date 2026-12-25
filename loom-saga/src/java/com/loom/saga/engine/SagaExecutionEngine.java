@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 @Service
 public class SagaExecutionEngine {
@@ -33,15 +34,18 @@ public class SagaExecutionEngine {
     private final SagaNodeStore store;
     private final SagaTaskRegistry taskRegistry;
     private final SagaCompensationEngine compensationEngine;
+    private final SagaLeaseManager leaseManager;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public SagaExecutionEngine(
             SagaNodeStore store,
             SagaTaskRegistry taskRegistry,
-            SagaCompensationEngine compensationEngine) {
+            SagaCompensationEngine compensationEngine,
+            SagaLeaseManager leaseManager) {
         this.store = store;
         this.taskRegistry = taskRegistry;
         this.compensationEngine = compensationEngine;
+        this.leaseManager = leaseManager;
     }
 
     public CompletableFuture<Void> processNodeAsync(String pathKey) {
@@ -56,7 +60,10 @@ public class SagaExecutionEngine {
             SagaNode root = store.findByPathKey(rootPathKey)
                     .orElseThrow(() -> new LoomException("Workflow root not found: " + rootPathKey));
 
-            if (root.getState() == SagaNodeState.COMPLETED || root.getState() == SagaNodeState.ABORTED) {
+            if (root.getState() == SagaNodeState.COMPLETED
+                    || root.getState() == SagaNodeState.ABORTED
+                    || root.getState() == SagaNodeState.COMPENSATED
+                    || root.getState() == SagaNodeState.COMPENSATION_FAILED) {
                 log.info("Workflow [{}] is already in terminal state {}. Nothing to resume.",
                         rootPathKey, root.getState());
                 return;
@@ -78,26 +85,39 @@ public class SagaExecutionEngine {
         SagaNode node = store.findByPathKey(pathKey)
                 .orElseThrow(() -> new LoomException("SagaNode not found: " + pathKey));
 
-        // 1. Atomic Fail-Fast Barrier
-        boolean claimed = store.transitionState(pathKey, SagaNodeState.PENDING, SagaNodeState.RUNNING);
+        // 1. Atomic Fail-Fast Barrier + Lease Acquisition
+        boolean claimed = store.claimWithLease(
+                pathKey,
+                SagaNodeState.PENDING,
+                SagaNodeState.RUNNING,
+                leaseManager.getWorkerId(),
+                leaseManager.computeLeaseExpiry()
+        );
         if (!claimed) {
             log.debug("Node [{}] already claimed or not PENDING (current={}). Skipping.",
                     pathKey, node.getState());
             return;
         }
 
-        runClaimedNode(node);
+        leaseManager.track(pathKey);
+        try {
+            runClaimedNode(node);
+        } finally {
+            leaseManager.untrack(pathKey);
+        }
     }
 
     private void runClaimedNode(SagaNode node) {
         String pathKey = node.getPathKey();
+        long startMs = System.currentTimeMillis();
+        int[] attemptRef = {Math.max(1, node.getRetryCount() + 1)};
 
         // 2. Execute forward business logic with bulkhead + jittered retries
         TaskResult result;
         try {
-            result = executeWithRetries(node);
+            result = executeWithRetries(node, attemptRef);
         } catch (Exception e) {
-            handleForwardFailure(node, e);
+            handleForwardFailure(node, attemptRef[0], e);
             return;
         }
 
@@ -111,9 +131,17 @@ public class SagaExecutionEngine {
             }
         }
 
-        // 4. Mark COMPLETED atomically
-        store.transitionState(pathKey, SagaNodeState.RUNNING, SagaNodeState.COMPLETED);
-        log.info("Completed node [{}]", pathKey);
+        // 4. Mark COMPLETED atomically (clears lease)
+        long durationMs = System.currentTimeMillis() - startMs;
+        store.transitionStateWithEvent(
+                pathKey,
+                SagaNodeState.RUNNING,
+                SagaNodeState.COMPLETED,
+                attemptRef[0],
+                null,
+                "{\"durationMs\":" + durationMs + "}"
+        );
+        log.info("Completed node [{}] ({}ms)", pathKey, durationMs);
     }
 
     private void resumeNodeSync(String pathKey) {
@@ -126,28 +154,52 @@ public class SagaExecutionEngine {
             case PENDING -> executeNodeSync(pathKey);
 
             case RUNNING -> {
-                List<SagaNode> existingChildren = store.findDirectChildren(node);
-                if (existingChildren.isEmpty()) {
-                    // Leaf node OR parent that crashed before persisting children.
-                    // Re-run directly (relies on task idempotency).
-                    log.info("Recovery re-executing stuck RUNNING node [{}] (no children persisted)", pathKey);
-                    runClaimedNode(node);
-                } else {
-                    // Parent already persisted children before crash — do NOT re-run parent.execute().
-                    log.info("Recovery resuming {} persisted children for RUNNING parent [{}]",
-                            existingChildren.size(), pathKey);
-                    try {
-                        List<CompletableFuture<Void>> futures = existingChildren.stream()
+                boolean stolen = store.stealExpiredLease(
+                        pathKey,
+                        SagaNodeState.RUNNING,
+                        leaseManager.getWorkerId(),
+                        leaseManager.computeLeaseExpiry()
+                );
+                if (!stolen) {
+                    log.debug("Recovery skipping RUNNING node [{}] — lease is still active on another worker", pathKey);
+                    return;
+                }
+
+                leaseManager.track(pathKey);
+                try {
+                    List<SagaNode> existingChildren = store.findDirectChildren(node);
+                    if (existingChildren.isEmpty()) {
+                        log.info("Recovery re-executing stuck RUNNING node [{}] (lease stolen)", pathKey);
+                        runClaimedNode(node);
+                    } else {
+                        BatchPolicy policy = node.resolveBatchPolicy();
+                        List<SagaNode> incomplete = existingChildren.stream()
                                 .filter(c -> c.getState() != SagaNodeState.COMPLETED)
-                                .map(c -> CompletableFuture.runAsync(() -> resumeNodeSync(c.getPathKey()), executor))
                                 .toList();
-                        awaitAllAndPropagateFirstFailure(futures);
-                    } catch (Exception e) {
-                        handleChildBatchFailure(node, e);
-                        return;
+
+                        log.info("Recovery resuming {}/{} incomplete children for RUNNING parent [{}] using mode={}",
+                                incomplete.size(), existingChildren.size(), pathKey, policy.mode());
+
+                        long startMs = System.currentTimeMillis();
+                        try {
+                            dispatchChildren(incomplete, policy, this::resumeNodeSync);
+                        } catch (Exception e) {
+                            handleChildBatchFailure(node, e);
+                            return;
+                        }
+                        long durationMs = System.currentTimeMillis() - startMs;
+                        store.transitionStateWithEvent(
+                                pathKey,
+                                SagaNodeState.RUNNING,
+                                SagaNodeState.COMPLETED,
+                                null,
+                                "Completed after recovery",
+                                "{\"durationMs\":" + durationMs + "}"
+                        );
+                        log.info("Recovery completed parent node [{}] ({}ms)", pathKey, durationMs);
                     }
-                    store.transitionState(pathKey, SagaNodeState.RUNNING, SagaNodeState.COMPLETED);
-                    log.info("Recovery completed parent node [{}]", pathKey);
+                } finally {
+                    leaseManager.untrack(pathKey);
                 }
             }
 
@@ -159,22 +211,41 @@ public class SagaExecutionEngine {
                 throw new LoomException("Node [" + pathKey + "] was already FAILED before crash");
             }
 
-            case ABORTED -> throw new LoomException("Node [" + pathKey + "] was already ABORTED");
-
-            default -> {
-                log.warn("Recovery encountered state {} on [{}]. Triggering subtree compensation.",
-                        node.getState(), pathKey);
+            case COMPENSATING -> {
+                log.warn("Recovery finishing stuck COMPENSATING node [{}].", pathKey);
                 compensationEngine.compensateSubtree(pathKey);
+                compensationEngine.compensateStuckNode(node);
+                throw new LoomException("Node [" + pathKey + "] was COMPENSATING before crash");
             }
+
+            case COMPENSATED -> {
+                if (node.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {
+                    log.warn("Recovery skipping COMPENSATED node [{}] with IGNORE_AND_PROCEED", pathKey);
+                    return;
+                }
+                throw new LoomException("Node [" + pathKey + "] was already COMPENSATED before crash");
+            }
+
+            case COMPENSATION_FAILED -> throw new LoomException(
+                    "Node [" + pathKey + "] is in COMPENSATION_FAILED and requires manual intervention");
+
+            case ABORTED -> throw new LoomException("Node [" + pathKey + "] was already ABORTED");
         }
     }
 
-    private TaskResult executeWithRetries(SagaNode node) {
+    private TaskResult executeWithRetries(SagaNode node, int[] attemptRef) {
         SagaTask task = taskRegistry.getTask(node.getNodeType());
-        int maxRetries = task.maxRetries();
+        int maxRetries = node.getMaxRetries();
+        int startAttempt = Math.max(0, node.getRetryCount());
         long baseDelayMs = task.initialBackoff().toMillis();
 
-        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        if (startAttempt > maxRetries) {
+            attemptRef[0] = startAttempt;
+            throw new LoomException("Node [" + node.getPathKey() + "] already exhausted max retries (" + maxRetries + ")");
+        }
+
+        for (int attempt = startAttempt; attempt <= maxRetries; attempt++) {
+            attemptRef[0] = attempt + 1;
             try {
                 taskRegistry.acquireBulkhead(node.getNodeType(), task.bulkheadTimeout());
                 try {
@@ -193,10 +264,10 @@ public class SagaExecutionEngine {
                 }
 
                 String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                store.recordRetryAttempt(node.getPathKey(), errMsg);
-
-                long expBackoff = Math.min(MAX_RETRY_BACKOFF_MS, baseDelayMs * (1L << attempt));
+                long expBackoff = Math.min(MAX_RETRY_BACKOFF_MS, baseDelayMs * (1L << Math.min(attempt, 30)));
                 long jitteredSleepMs = ThreadLocalRandom.current().nextLong(0, expBackoff + 1);
+
+                store.recordRetryAttempt(node.getPathKey(), attempt + 1, jitteredSleepMs, errMsg);
 
                 log.warn("Node [{}] failed (attempt {}/{}). Retrying in {}ms. Cause: {}",
                         node.getPathKey(), attempt + 1, maxRetries + 1, jitteredSleepMs, errMsg);
@@ -208,32 +279,38 @@ public class SagaExecutionEngine {
     }
 
     private void processChildren(SagaNode parent, List<SagaNode> children, BatchPolicy policy) {
-        // Persist in a short, isolated transaction before fanning out
-        store.saveAll(children);
+        store.saveChildrenWithPolicy(parent.getPathKey(), children, policy);
         log.info("Fanning out {} children for [{}] using mode={}",
                 children.size(), parent.getPathKey(), policy.mode());
 
+        dispatchChildren(children, policy, this::executeNodeSync);
+    }
+
+    private void dispatchChildren(List<SagaNode> children, BatchPolicy policy, Consumer<String> runner) {
+        if (children.isEmpty()) {
+            return;
+        }
         switch (policy.mode()) {
-            case SEQUENTIAL -> executeSequential(children);
-            case PARALLEL -> executeParallel(children);
-            case PARALLEL_BOUNDED -> executeBounded(children, policy.maxConcurrency());
+            case SEQUENTIAL -> executeSequential(children, runner);
+            case PARALLEL -> executeParallel(children, runner);
+            case PARALLEL_BOUNDED -> executeBounded(children, policy.maxConcurrency(), runner);
         }
     }
 
-    private void executeSequential(List<SagaNode> children) {
+    private void executeSequential(List<SagaNode> children, Consumer<String> runner) {
         for (SagaNode child : children) {
-            executeNodeSync(child.getPathKey());
+            runner.accept(child.getPathKey());
         }
     }
 
-    private void executeParallel(List<SagaNode> children) {
+    private void executeParallel(List<SagaNode> children, Consumer<String> runner) {
         List<CompletableFuture<Void>> futures = children.stream()
-                .map(child -> processNodeAsync(child.getPathKey()))
+                .map(child -> CompletableFuture.runAsync(() -> runner.accept(child.getPathKey()), executor))
                 .toList();
         awaitAllAndPropagateFirstFailure(futures);
     }
 
-    private void executeBounded(List<SagaNode> children, int maxInFlight) {
+    private void executeBounded(List<SagaNode> children, int maxInFlight, Consumer<String> runner) {
         Semaphore batchWindow = new Semaphore(maxInFlight, true);
         AtomicBoolean batchAborted = new AtomicBoolean(false);
         List<CompletableFuture<Void>> futures = new ArrayList<>(children.size());
@@ -249,9 +326,9 @@ public class SagaExecutionEngine {
 
                 try {
                     if (batchAborted.get()) {
-                        return; // Leave PENDING; compensation engine will mark ABORTED
+                        return;
                     }
-                    executeNodeSync(child.getPathKey());
+                    runner.accept(child.getPathKey());
                 } catch (RuntimeException ex) {
                     batchAborted.set(true);
                     throw ex;
@@ -266,10 +343,6 @@ public class SagaExecutionEngine {
         awaitAllAndPropagateFirstFailure(futures);
     }
 
-    /**
-     * Waits for all launched sibling futures to settle before throwing, ensuring no
-     * in-flight sibling completes after compensation has already started.
-     */
     private void awaitAllAndPropagateFirstFailure(List<CompletableFuture<Void>> futures) {
         Throwable firstFailure = null;
         for (CompletableFuture<Void> future : futures) {
@@ -289,10 +362,17 @@ public class SagaExecutionEngine {
         }
     }
 
-    private void handleForwardFailure(SagaNode node, Exception e) {
+    private void handleForwardFailure(SagaNode node, int attempt, Exception e) {
         String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        store.transitionStateWithError(node.getPathKey(), SagaNodeState.RUNNING, SagaNodeState.FAILED, error);
-        log.error("Node [{}] permanently FAILED after retries: {}", node.getPathKey(), error);
+        store.transitionStateWithEvent(
+                node.getPathKey(),
+                SagaNodeState.RUNNING,
+                SagaNodeState.FAILED,
+                attempt,
+                error,
+                null
+        );
+        log.error("Node [{}] permanently FAILED after attempt {}: {}", node.getPathKey(), attempt, error);
 
         if (node.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {
             log.warn("Node [{}] has policy IGNORE_AND_PROCEED. Continuing parent batch.", node.getPathKey());
@@ -306,10 +386,7 @@ public class SagaExecutionEngine {
         String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         log.warn("Child batch failed under [{}]. Running bottom-up compensation.", parent.getPathKey());
 
-        // Roll back all completed descendants & abort pending descendants under this parent
         compensationEngine.compensateSubtree(parent.getPathKey());
-
-        // Mark this parent ABORTED
         store.transitionStateWithError(parent.getPathKey(), SagaNodeState.RUNNING, SagaNodeState.ABORTED, error);
 
         if (parent.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {

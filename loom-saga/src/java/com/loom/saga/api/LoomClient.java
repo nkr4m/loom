@@ -1,6 +1,7 @@
 package com.loom.saga.api;
 
 import com.loom.saga.model.SagaNode;
+import com.loom.saga.model.SagaNodeEvent;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -19,4 +20,14 @@ public interface LoomClient {
      * Fetches the full node hierarchy for a workflow instance, ordered by creation.
      */
     List<SagaNode> getWorkflowTree(String rootPathKey);
+
+    /**
+     * Fetches the full chronological event log for a workflow instance.
+     */
+    List<SagaNodeEvent> getWorkflowTimeline(String rootPathKey);
+
+    /**
+     * Fetches the chronological event log for a single node across attempts.
+     */
+    List<SagaNodeEvent> getNodeHistory(String pathKey);
 }

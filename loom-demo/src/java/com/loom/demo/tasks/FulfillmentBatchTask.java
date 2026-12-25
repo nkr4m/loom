@@ -1,5 +1,7 @@
 package com.loom.demo.tasks;
 
+import com.loom.demo.DemoCommerceService;
+import com.loom.demo.DemoTaskPayload;
 import com.loom.common.model.BatchPolicy;
 import com.loom.common.model.FailurePolicy;
 import com.loom.saga.api.SagaNodeBuilder;
@@ -14,6 +16,11 @@ import org.springframework.stereotype.Component;
 public class FulfillmentBatchTask implements SagaTask {
 
     private static final Logger log = LoggerFactory.getLogger(FulfillmentBatchTask.class);
+    private final DemoCommerceService commerce;
+
+    public FulfillmentBatchTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
     public String getNodeType() {
@@ -22,19 +29,22 @@ public class FulfillmentBatchTask implements SagaTask {
 
     @Override
     public TaskResult execute(SagaNode node) {
-        log.info("[L1 FULFILLMENT-BATCH] Spawning 3 sequential steps");
+        DemoTaskPayload.Order order = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Order.class);
+        var items = commerce.findOrderItems(order.orderId());
+        log.info("[L1 FULFILLMENT-BATCH] Spawning fulfillment steps for {} item(s) in order={}",
+                items.size(), order.orderId());
 
-        return SagaNodeBuilder.forParent(node)
-                .withPolicy(BatchPolicy.sequential())
-                .addChild("step-1-reserve", "RESERVE_STOCK", "{\"sku\":\"LAPTOP-1\"}")
-                .addChild("step-2-pack", "PACK_ITEM_FAIL", "{\"sku\":\"LAPTOP-1\"}",
-                        FailurePolicy.ABORT_PARENT, 1)
-                .addChild("step-3-ship", "SHIP_ORDER", "{\"sku\":\"LAPTOP-1\"}")
-                .buildResult();
-    }
-
-    @Override
-    public void compensate(SagaNode node) {
-        log.warn("[L1 FULFILLMENT-BATCH ROLLBACK] Reverting fulfillment batch {}", node.getPathKey());
+        SagaNodeBuilder builder = SagaNodeBuilder.forParent(node)
+                .withPolicy(BatchPolicy.sequential());
+        for (DemoCommerceService.OrderItem item : items) {
+            String suffix = item.sku();
+            String payload = DemoTaskPayload.write(new DemoTaskPayload.Item(
+                    item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+            builder.addChild("reserve-" + suffix, "RESERVE_STOCK", payload);
+            builder.addChild("pack-" + suffix, "PACK_ITEM", payload,
+                    FailurePolicy.ABORT_PARENT, 0);
+            builder.addChild("ship-" + suffix, "SHIP_ORDER", payload);
+        }
+        return builder.buildResult();
     }
 }

@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loom | Saga Playground</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #18251f;
+      --muted: #68776f;
+      --line: #e5ebe7;
+      --paper: #fff;
+      --canvas: #f5f7f5;
+      --green: #167447;
+      --green-soft: #e8f5ed;
+      --orange: #b96820;
+      --red: #b44343;
+      --purple: #7551a6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: var(--sans);
+    }
+    button { font: inherit; }
+    .app { min-height: 100vh; display: grid; grid-template-columns: 252px minmax(0, 1fr); }
+    aside {
+      min-height: 100vh;
+      padding: 22px 15px;
+      background: #14231c;
+      color: #e7f0eb;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 0 9px; }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      border-radius: 11px;
+      color: #fff;
+      background: #238252;
+      font-weight: 800;
+      font-size: 17px;
+    }
+    .brand-name { font-weight: 720; letter-spacing: -.3px; font-size: 15px; }
+    .brand-sub { color: #97aaa0; margin-top: 2px; font-size: 11px; }
+    .side-label {
+      padding: 0 10px;
+      color: #91a49a;
+      font-size: 10px;
+      font-weight: 750;
+      letter-spacing: 1.15px;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    .side-nav { display: grid; gap: 4px; }
+    .side-nav button, .run-link {
+      width: 100%;
+      text-align: left;
+      border: 0;
+      background: transparent;
+      color: #c7d5cd;
+      border-radius: 8px;
+      cursor: pointer;
+      padding: 9px 10px;
+      font-size: 12px;
+    }
+    .side-nav button:hover, .side-nav button.active, .run-link:hover, .run-link.active {
+      background: #20372b;
+      color: #fff;
+    }
+    .side-nav button span { color: #90a79a; float: right; font-size: 11px; }
+    .side-runs { min-height: 100px; overflow: hidden; }
+    #workflowList { display: grid; gap: 3px; max-height: 52vh; overflow: auto; }
+    .run-link { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .run-link .run-title { display: block; font-weight: 650; }
+    .run-link .run-meta { display: block; margin-top: 4px; color: #96a99d; font: 10px var(--mono); }
+    .side-foot {
+      margin-top: auto;
+      padding: 13px 10px 2px;
+      color: #95a89d;
+      font-size: 11px;
+      border-top: 1px solid #2b3c33;
+      line-height: 1.55;
+    }
+    .side-foot code { color: #d3e4da; font-family: var(--mono); }
+
+    main { min-width: 0; }
+    .topbar {
+      height: 62px;
+      padding: 0 34px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      background: rgba(255,255,255,.86);
+      position: sticky;
+      top: 0;
+      z-index: 3;
+    }
+    .crumb { color: var(--muted); font-size: 12px; }
+    .top-actions { display: flex; align-items: center; gap: 11px; }
+    #statusText { color: var(--muted); font-size: 11px; }
+    .button {
+      border: 1px solid #d7e0da;
+      border-radius: 8px;
+      color: #284334;
+      background: #fff;
+      padding: 8px 12px;
+      font-size: 11px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: .15s ease;
+    }
+    .button:hover { border-color: #85b99a; color: var(--green); }
+    .button:disabled { opacity: .6; cursor: wait; }
+    .button.primary { border-color: var(--green); color: #fff; background: var(--green); }
+    .button.primary:hover { background: #105e39; }
+    .content { max-width: 1440px; padding: 32px 34px 52px; margin: 0 auto; }
+    .hero {
+      padding: 30px 32px;
+      border: 1px solid #dbe8de;
+      border-radius: 17px;
+      background:
+        radial-gradient(circle at 84% 4%, rgba(153, 203, 165, .32), transparent 30%),
+        linear-gradient(112deg, #edf7ef 0%, #f9fbf8 63%, #f1f8f1 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 26px;
+    }
+    .eyebrow { color: var(--green); font-size: 10px; letter-spacing: 1.4px; font-weight: 800; text-transform: uppercase; }
+    h1 { font-size: clamp(26px, 3vw, 37px); letter-spacing: -1.25px; margin: 9px 0 8px; line-height: 1.12; }
+    .hero p { max-width: 650px; color: #5f7166; line-height: 1.6; font-size: 13px; margin: 0; }
+    .hero-stats { display: flex; gap: 9px; flex-shrink: 0; }
+    .hero-stat {
+      min-width: 98px;
+      padding: 13px 14px;
+      border: 1px solid rgba(95, 139, 105, .2);
+      background: rgba(255,255,255,.62);
+      border-radius: 11px;
+    }
+    .hero-stat strong { display: block; font-size: 20px; letter-spacing: -.5px; }
+    .hero-stat span { display: block; color: var(--muted); font-size: 10px; margin-top: 3px; }
+    .section { margin-top: 34px; scroll-margin-top: 80px; }
+    .section-head { display: flex; justify-content: space-between; align-items: end; gap: 12px; margin-bottom: 14px; }
+    .section-head h2 { font-size: 17px; letter-spacing: -.35px; margin: 0; }
+    .section-head p { color: var(--muted); font-size: 11px; margin: 5px 0 0; }
+    .section-kicker { color: var(--green); font-weight: 750; text-transform: uppercase; letter-spacing: .9px; font-size: 9px; margin-bottom: 6px; }
+    .scenario-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+    .scenario-card {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 18px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      border-radius: 13px;
+      box-shadow: 0 3px 10px rgba(24, 47, 33, .025);
+      transition: border-color .15s, box-shadow .15s, transform .15s;
+    }
+    .scenario-card:hover { border-color: #c5dacb; box-shadow: 0 8px 20px rgba(24, 47, 33, .06); transform: translateY(-1px); }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .category-pill { border-radius: 20px; padding: 5px 8px; background: #edf5ef; color: #477356; font-size: 9px; font-weight: 750; letter-spacing: .35px; text-transform: uppercase; }
+    .scenario-code { color: #8a9890; font: 9px var(--mono); }
+    .scenario-card h3 { font-size: 15px; margin: 14px 0 7px; letter-spacing: -.25px; }
+    .scenario-desc { color: var(--muted); font-size: 11px; line-height: 1.55; min-height: 35px; }
+    .highlight-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+    .highlight { border: 1px solid #e8ede9; border-radius: 5px; padding: 4px 6px; color: #67766d; font-size: 9px; }
+    .expected { color: #4c6956; background: #f2f8f3; border-radius: 7px; padding: 9px; margin: auto 0 14px; line-height: 1.45; font-size: 10px; }
+    .card-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .endpoint { min-width: 0; font: 9px var(--mono); color: #87948c; overflow-wrap: anywhere; }
+    .endpoint b { color: #528263; font-weight: 700; }
+
+    .inspector {
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--paper);
+      overflow: hidden;
+    }
+    .inspector-empty { padding: 44px 20px; text-align: center; color: var(--muted); font-size: 12px; }
+    .inspector-empty strong { display: block; color: var(--ink); font-size: 14px; margin-bottom: 6px; }
+    #runDetails { display: none; }
+    .run-summary { padding: 17px 19px; border-bottom: 1px solid var(--line); }
+    .run-summary-top { display: flex; justify-content: space-between; align-items: start; gap: 15px; }
+    .run-summary h3 { font-size: 14px; margin: 0 0 5px; }
+    .root-key { font: 10px var(--mono); color: #738178; overflow-wrap: anywhere; }
+    .stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+    .stat-pill { border: 1px solid var(--line); background: #fafcfb; color: var(--muted); border-radius: 20px; padding: 5px 8px; font-size: 9px; }
+    .stat-pill strong { margin-left: 4px; color: var(--ink); }
+    .inspector-grid { display: grid; grid-template-columns: 1fr 1fr; min-height: 250px; }
+    .detail-pane { min-width: 0; }
+    .detail-pane + .detail-pane { border-left: 1px solid var(--line); }
+    .pane-heading {
+      height: 38px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #edf0ee;
+      color: #66756c;
+      font-size: 9px;
+      font-weight: 750;
+      letter-spacing: .8px;
+      text-transform: uppercase;
+    }
+    .pane-body { padding: 12px 14px; max-height: 470px; overflow: auto; }
+    .node-card {
+      margin: 0 0 6px;
+      padding: 8px 9px;
+      border: 1px solid #e9eeea;
+      border-radius: 7px;
+      cursor: pointer;
+      background: #fff;
+    }
+    .node-card:hover, .node-card.selected { border-color: #93c3a2; background: #f4faf5; }
+    .node-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .node-name { color: #263b2e; font: 10px var(--mono); font-weight: 700; }
+    .node-type { color: #849188; font-size: 9px; margin-left: 5px; }
+    .node-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .tag { padding: 3px 5px; border-radius: 4px; background: #f2f5f3; color: #758279; font: 8px var(--mono); }
+    .tag.warn { background: #fff5e9; color: var(--orange); }
+    .tag.lease { background: #edf6fa; color: #367894; }
+    .badge { font: 8px var(--mono); font-weight: 750; padding: 4px 6px; border-radius: 5px; white-space: nowrap; }
+    .st-COMPLETED, .st-COMPENSATED { color: #167447; background: #e7f5ec; }
+    .st-RUNNING, .st-PENDING { color: #577085; background: #edf4f7; }
+    .st-FAILED, .st-COMPENSATION_FAILED { color: #a33c3c; background: #fceeee; }
+    .st-COMPENSATING { color: #a6671d; background: #fff4e5; }
+    .st-ABORTED { color: #747a7e; background: #f0f1f2; }
+    .event-row { border-left: 1px solid #e1e8e3; margin-left: 3px; padding: 0 0 11px 12px; position: relative; }
+    .event-row::before { position: absolute; content: ""; width: 6px; height: 6px; border-radius: 50%; background: #9aa89f; left: -3.5px; top: 3px; }
+    .event-row.ev-ok::before { background: var(--green); }
+    .event-row.ev-err::before { background: var(--red); }
+    .event-row.ev-warn::before { background: var(--orange); }
+    .event-row.ev-comp::before { background: var(--purple); }
+    .event-row.ev-info::before { background: #4c91aa; }
+    .ev-top { display: flex; justify-content: space-between; gap: 8px; color: #34463a; font: 9px var(--mono); }
+    .ev-time { color: #94a098; white-space: nowrap; }
+    .ev-node { color: #89968e; font: 8px var(--mono); margin-top: 3px; overflow-wrap: anywhere; }
+    .ev-msg { color: #52635a; font-size: 10px; margin-top: 4px; line-height: 1.45; }
+    .ev-meta { color: #8b9890; font: 8px var(--mono); margin-top: 3px; overflow-wrap: anywhere; }
+    .empty { color: #929d96; text-align: center; font-size: 11px; padding: 28px 8px; }
+    .payload-box { display: none; padding: 10px 14px; border-top: 1px solid var(--line); background: #fbfcfb; }
+    .payload-box pre { white-space: pre-wrap; word-break: break-word; margin: 0; color: #54695c; font: 9px var(--mono); }
+
+    @media (max-width: 1120px) {
+      .scenario-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hero-stats { display: none; }
+    }
+    @media (max-width: 780px) {
+      .app { grid-template-columns: 1fr; }
+      aside { min-height: 0; padding: 12px 15px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .brand { grid-column: 1 / -1; }
+      .side-nav { display: flex; flex-wrap: wrap; }
+      .side-nav button { width: auto; }
+      .side-nav button span { margin-left: 8px; float: none; }
+      .side-runs, .side-foot { display: none; }
+      .topbar { padding: 0 17px; }
+      .content { padding: 20px 16px 35px; }
+      .hero { padding: 24px 21px; }
+    }
+    @media (max-width: 580px) {
+      .scenario-grid, .inspector-grid { grid-template-columns: 1fr; }
+      .detail-pane + .detail-pane { border-left: 0; border-top: 1px solid var(--line); }
+      .scenario-desc { min-height: 0; }
+      .crumb { display: none; }
+      .section-head { align-items: start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">L</div>
+        <div><div class="brand-name">loom</div><div class="brand-sub">Saga playground</div></div>
+      </div>
+      <section>
+        <div class="side-label">Product flows</div>
+        <nav id="scenarioNav" class="side-nav"></nav>
+      </section>
+      <section class="side-runs">
+        <div class="side-label">Recent executions <span id="wfCount"></span></div>
+        <div id="workflowList"><div class="empty">No runs yet</div></div>
+      </section>
+      <div class="side-foot">Local demo API<br /><code>POST /api/demo/scenarios/{id}/run</code></div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="crumb">Loom <span aria-hidden="true">/</span> Demo studio</div>
+        <div class="top-actions">
+          <span id="statusText">Connecting to engine…</span>
+          <button class="button" type="button" onclick="refreshAll()">Refresh</button>
+        </div>
+      </header>
+      <div class="content">
+        <section class="hero">
+          <div>
+            <div class="eyebrow">Saga demo studio</div>
+            <h1>See distributed work<br />finish — or roll back.</h1>
+            <p>Trigger realistic commerce workflows, then inspect every task, retry, and compensation in the execution trace. Each run uses fresh order data.</p>
+          </div>
+          <div class="hero-stats">
+            <div class="hero-stat"><strong id="scenarioCount">—</strong><span>scenarios</span></div>
+            <div class="hero-stat"><strong id="runCount">—</strong><span>executions</span></div>
+            <div class="hero-stat"><strong>live</strong><span>event trace</span></div>
+          </div>
+        </section>
+
+        <section id="scenarioSection" class="section">
+          <div class="section-head">
+            <div><div class="section-kicker">Choose a flow</div><h2>Product scenarios</h2><p>Each trigger creates an isolated order and starts a new saga.</p></div>
+          </div>
+          <div id="scenarioGroups"></div>
+        </section>
+
+        <section class="section" id="executionSection">
+          <div class="section-head">
+            <div><div class="section-kicker">Live engine</div><h2>Execution inspector</h2><p>Select a run to follow its tree and event timeline.</p></div>
+          </div>
+          <div class="inspector">
+            <div id="inspectorEmpty" class="inspector-empty">
+              <strong>No execution selected</strong>
+              Run a scenario above or choose an execution from the sidebar.
+            </div>
+            <div id="runDetails">
+              <div class="run-summary">
+                <div class="run-summary-top">
+                  <div><h3 id="summaryTitle">Workflow</h3><div id="summaryKey" class="root-key"></div></div>
+                  <span id="summaryState" class="badge"></span>
+                </div>
+                <div id="summaryStats" class="stats"></div>
+              </div>
+              <div class="inspector-grid">
+                <section class="detail-pane">
+                  <div class="pane-heading"><span>Execution tree</span><span id="nodeCount">0 nodes</span></div>
+                  <div id="treeBody" class="pane-body"></div>
+                </section>
+                <section class="detail-pane">
+                  <div class="pane-heading">
+                    <span id="timelineTitle">Event timeline</span>
+                    <button id="clearFilterBtn" class="button" style="display:none;padding:4px 7px;font-size:9px" onclick="clearNodeFilter()">Show all</button>
+                  </div>
+                  <div id="timelineBody" class="pane-body"></div>
+                </section>
+              </div>
+              <div id="payloadBox" class="payload-box"><pre id="payloadContent"></pre></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    let scenarios = [];
+    let workflows = [];
+    let selectedRoot = null;
+    let selectedNodeKey = null;
+    let currentData = { nodes: [], events: [] };
+    let autoTimer = null;
+
+    function esc(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function fmtTime(value) {
+      if (!value) return '';
+      const date = new Date(value);
+      return date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function shortName(pathKey, depth) {
+      if (depth === 0) return pathKey;
+      const parts = pathKey.split('::');
+      return parts[parts.length - 1];
+    }
+
+    async function requestJson(url, options) {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        const message = await response.text();
+        throw new Error(message || `${response.status} ${response.statusText}`);
+      }
+      return response.json();
+    }
+
+    async function refreshAll() {
+      document.getElementById('statusText').textContent = 'Syncing…';
+      try {
+        const [scenarioData, workflowData] = await Promise.all([
+          requestJson('/api/demo/scenarios'),
+          requestJson('/api/sagas')
+        ]);
+        scenarios = scenarioData;
+        workflows = workflowData;
+        renderScenarios();
+        renderWorkflowList();
+        document.getElementById('statusText').textContent = 'Engine connected';
+        if (selectedRoot && workflows.some(workflow => workflow.pathKey === selectedRoot)) {
+          await loadDetails(selectedRoot);
+        } else if (!selectedRoot && workflows.length) {
+          await selectWorkflow(workflows[0].pathKey);
+        }
+      } catch (error) {
+        document.getElementById('statusText').textContent = 'Unable to load demo data';
+        console.error(error);
+      }
+    }
+
+    function renderScenarios() {
+      const categories = [...new Set(scenarios.map(scenario => scenario.category))];
+      document.getElementById('scenarioCount').textContent = scenarios.length;
+      document.getElementById('scenarioNav').innerHTML = categories.map((category, index) => `
+        <button class="${index === 0 ? 'active' : ''}" type="button" data-category="${esc(category)}">
+          ${esc(category)} <span>${scenarios.filter(scenario => scenario.category === category).length}</span>
+        </button>
+      `).join('');
+
+      document.getElementById('scenarioGroups').innerHTML = categories.map(category => `
+        <section class="section" id="category-${esc(category)}" style="margin-top:22px">
+          <div class="section-head">
+            <div><div class="section-kicker">${esc(category)}</div><h2>${category === 'Commerce' ? 'Order lifecycle' : 'Resilience lab'}</h2></div>
+          </div>
+          <div class="scenario-grid">${scenarios.filter(scenario => scenario.category === category).map(renderScenario).join('')}</div>
+        </section>
+      `).join('');
+
+      document.querySelectorAll('#scenarioNav button').forEach(button => {
+        button.addEventListener('click', () => {
+          document.querySelectorAll('#scenarioNav button').forEach(item => item.classList.remove('active'));
+          button.classList.add('active');
+          const target = document.getElementById('category-' + button.dataset.category);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      });
+      document.querySelectorAll('[data-run-scenario]').forEach(button => {
+        button.addEventListener('click', () => runScenario(button.dataset.runScenario, button));
+      });
+    }
+
+    function renderScenario(scenario) {
+      const endpoint = `/api/demo/scenarios/${scenario.id}/run`;
+      return `
+        <article class="scenario-card">
+          <div class="card-top">
+            <span class="category-pill">${esc(scenario.category)}</span>
+            <span class="scenario-code">${esc(scenario.id)}</span>
+          </div>
+          <h3>${esc(scenario.title)}</h3>
+          <div class="scenario-desc">${esc(scenario.description)}</div>
+          <div class="highlight-list">${scenario.highlights.map(item => `<span class="highlight">${esc(item)}</span>`).join('')}</div>
+          <div class="expected">${esc(scenario.expectedOutcome)}</div>
+          <div class="card-actions">
+            <span class="endpoint"><b>POST</b> ${esc(endpoint)}</span>
+            <button class="button primary" type="button" data-run-scenario="${esc(scenario.id)}">Run scenario</button>
+          </div>
+        </article>
+      `;
+    }
+
+    async function runScenario(scenarioId, button) {
+      button.disabled = true;
+      button.textContent = 'Starting…';
+      document.getElementById('statusText').textContent = 'Starting scenario…';
+      try {
+        const run = await requestJson(`/api/demo/scenarios/${encodeURIComponent(scenarioId)}/run`, { method: 'POST' });
+        selectedRoot = run.rootPathKey;
+        selectedNodeKey = null;
+        await refreshAll();
+        await selectWorkflow(run.rootPathKey);
+        document.getElementById('statusText').textContent = `Started ${run.title} · ${run.orderId}`;
+        document.getElementById('executionSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (error) {
+        document.getElementById('statusText').textContent = 'Scenario failed to start';
+        console.error(error);
+        window.alert(`Could not start ${scenarioId}: ${error.message}`);
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Run scenario';
+      }
+    }
+
+    function renderWorkflowList() {
+      document.getElementById('wfCount').textContent = workflows.length;
+      document.getElementById('runCount').textContent = workflows.length;
+      const element = document.getElementById('workflowList');
+      if (!workflows.length) {
+        element.innerHTML = '<div class="empty">No runs yet</div>';
+        return;
+      }
+      element.innerHTML = workflows.map(workflow => {
+        let orderId = workflow.pathKey;
+        try { orderId = JSON.parse(workflow.payload).orderId || orderId; } catch {}
+        return `
+          <button type="button" class="run-link ${workflow.pathKey === selectedRoot ? 'active' : ''}" data-root="${esc(workflow.pathKey)}">
+            <span class="run-title">${esc(orderId)}</span>
+            <span class="run-meta">${esc(workflow.state)} · ${fmtTime(workflow.createdAt)}</span>
+          </button>
+        `;
+      }).join('');
+      element.querySelectorAll('[data-root]').forEach(button => {
+        button.addEventListener('click', () => selectWorkflow(button.dataset.root));
+      });
+    }
+
+    async function selectWorkflow(rootPathKey) {
+      selectedRoot = rootPathKey;
+      selectedNodeKey = null;
+      renderWorkflowList();
+      await loadDetails(rootPathKey);
+    }
+
+    async function loadDetails(rootPathKey) {
+      try {
+        currentData = await requestJson('/api/sagas/details?rootPathKey=' + encodeURIComponent(rootPathKey));
+        document.getElementById('inspectorEmpty').style.display = 'none';
+        document.getElementById('runDetails').style.display = 'block';
+        renderSummary();
+        renderTree();
+        renderTimeline();
+        renderPayload();
+      } catch (error) {
+        document.getElementById('statusText').textContent = 'Unable to load execution details';
+        console.error(error);
+      }
+    }
+
+    function renderSummary() {
+      const nodes = currentData.nodes;
+      const root = nodes.find(node => node.depth === 0);
+      let orderId = root ? root.pathKey : selectedRoot;
+      try { orderId = JSON.parse(root.payload).orderId || orderId; } catch {}
+      document.getElementById('summaryTitle').textContent = orderId;
+      document.getElementById('summaryKey').textContent = selectedRoot;
+      const state = root ? root.state : 'UNKNOWN';
+      const stateBadge = document.getElementById('summaryState');
+      stateBadge.className = `badge st-${esc(state)}`;
+      stateBadge.textContent = state;
+      const counts = nodes.reduce((result, node) => {
+        result[node.state] = (result[node.state] || 0) + 1;
+        return result;
+      }, {});
+      const pills = [`<span class="stat-pill">Tasks<strong>${nodes.length}</strong></span>`];
+      Object.entries(counts).forEach(([name, count]) => {
+        pills.push(`<span class="stat-pill">${esc(name)}<strong>${count}</strong></span>`);
+      });
+      pills.push(`<span class="stat-pill">Events<strong>${currentData.events.length}</strong></span>`);
+      document.getElementById('summaryStats').innerHTML = pills.join('');
+    }
+
+    function buildOrderedTree(nodes) {
+      const byParent = new Map();
+      const roots = [];
+      nodes.forEach(node => {
+        if (node.depth === 0) roots.push(node);
+        else {
+          const index = node.pathKey.lastIndexOf('::');
+          const parent = index > 0 ? node.pathKey.substring(0, index) : '';
+          if (!byParent.has(parent)) byParent.set(parent, []);
+          byParent.get(parent).push(node);
+        }
+      });
+      const ordered = [];
+      function visit(node) {
+        ordered.push(node);
+        (byParent.get(node.pathKey) || []).sort((a, b) => a.sequenceOrder - b.sequenceOrder).forEach(visit);
+      }
+      roots.forEach(visit);
+      return ordered;
+    }
+
+    function renderTree() {
+      const ordered = buildOrderedTree(currentData.nodes);
+      document.getElementById('nodeCount').textContent = `${ordered.length} nodes`;
+      const element = document.getElementById('treeBody');
+      if (!ordered.length) {
+        element.innerHTML = '<div class="empty">Waiting for the first task event…</div>';
+        return;
+      }
+      element.innerHTML = ordered.map(node => {
+        const tags = [`<span class="tag">${esc(node.failurePolicy)}</span>`];
+        if (node.batchMode) {
+          const label = node.batchMode === 'PARALLEL_BOUNDED'
+            ? `${node.batchMode}(${node.maxConcurrency})`
+            : node.batchMode;
+          tags.push(`<span class="tag">${esc(label)}</span>`);
+        }
+        if (node.retryCount > 0 || node.maxRetries > 0) {
+          tags.push(`<span class="tag ${node.retryCount > 0 ? 'warn' : ''}">retries ${node.retryCount}/${node.maxRetries}</span>`);
+        }
+        if (node.lockedBy) tags.push(`<span class="tag lease">lease ${esc(node.lockedBy)}</span>`);
+        return `
+          <div class="node-card ${node.pathKey === selectedNodeKey ? 'selected' : ''}" data-node="${esc(node.pathKey)}" style="margin-left:${Math.min(node.depth * 14, 56)}px">
+            <div class="node-header">
+              <div><span class="node-name">${esc(shortName(node.pathKey, node.depth))}</span><span class="node-type">${esc(node.nodeType)}</span></div>
+              <span class="badge st-${esc(node.state)}">${esc(node.state)}</span>
+            </div>
+            <div class="node-meta">${tags.join('')}</div>
+          </div>
+        `;
+      }).join('');
+      element.querySelectorAll('[data-node]').forEach(card => {
+        card.addEventListener('click', () => toggleNode(card.dataset.node));
+      });
+    }
+
+    function renderTimeline() {
+      const events = selectedNodeKey
+        ? currentData.events.filter(event => event.pathKey === selectedNodeKey)
+        : currentData.events;
+      document.getElementById('timelineTitle').textContent = selectedNodeKey
+        ? `Events · ${shortName(selectedNodeKey, 1)}`
+        : 'Event timeline';
+      document.getElementById('clearFilterBtn').style.display = selectedNodeKey ? 'inline-block' : 'none';
+      const element = document.getElementById('timelineBody');
+      if (!events.length) {
+        element.innerHTML = '<div class="empty">Waiting for saga events…</div>';
+        return;
+      }
+      element.innerHTML = events.map(event => `
+        <div class="event-row ${eventClass(event.eventType)}">
+          <div class="ev-top"><span>${esc(event.eventType)}${event.attempt != null ? ` · attempt ${event.attempt}` : ''}</span><span class="ev-time">${fmtTime(event.createdAt)}</span></div>
+          <div class="ev-node">${esc(event.pathKey)}</div>
+          ${event.message ? `<div class="ev-msg">${esc(event.message)}</div>` : ''}
+          ${event.metadataJson ? `<div class="ev-meta">${esc(event.metadataJson)}</div>` : ''}
+        </div>
+      `).join('');
+    }
+
+    function eventClass(type) {
+      if (!type) return '';
+      if (type.includes('FAILED')) return 'ev-err';
+      if (type.includes('RETRIED')) return 'ev-warn';
+      if (type.includes('COMPENSATION')) return 'ev-comp';
+      if (type.includes('COMPLETED')) return 'ev-ok';
+      if (type.includes('STARTED')) return 'ev-info';
+      return '';
+    }
+
+    function toggleNode(pathKey) {
+      selectedNodeKey = selectedNodeKey === pathKey ? null : pathKey;
+      renderTree();
+      renderTimeline();
+      renderPayload();
+    }
+
+    function clearNodeFilter() {
+      selectedNodeKey = null;
+      renderTree();
+      renderTimeline();
+      renderPayload();
+    }
+
+    function renderPayload() {
+      const box = document.getElementById('payloadBox');
+      const node = currentData.nodes.find(item => item.pathKey === selectedNodeKey);
+      if (!node) {
+        box.style.display = 'none';
+        return;
+      }
+      let payload = node.payload || 'null';
+      try { payload = JSON.stringify(JSON.parse(payload), null, 2); } catch {}
+      document.getElementById('payloadContent').textContent = payload;
+      box.style.display = 'block';
+    }
+
+    async function startAutoRefresh() {
+      if (autoTimer) clearInterval(autoTimer);
+      autoTimer = setInterval(async () => {
+        try {
+          workflows = await requestJson('/api/sagas');
+          renderWorkflowList();
+          if (selectedRoot) await loadDetails(selectedRoot);
+        } catch (error) {
+          document.getElementById('statusText').textContent = 'Refresh failed';
+          console.error(error);
+        }
+      }, 2500);
+    }
+
+    refreshAll().then(startAutoRefresh);
+  </script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 package com.loom.demo.tasks;
 
+import com.loom.demo.DemoCommerceService;
+import com.loom.demo.DemoTaskPayload;
 import com.loom.common.model.BatchPolicy;
 import com.loom.saga.api.SagaNodeBuilder;
 import com.loom.saga.api.SagaTask;
@@ -13,6 +15,11 @@ import org.springframework.stereotype.Component;
 public class OrderCheckoutRootTask implements SagaTask {
 
     private static final Logger log = LoggerFactory.getLogger(OrderCheckoutRootTask.class);
+    private final DemoCommerceService commerce;
+
+    public OrderCheckoutRootTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
     public String getNodeType() {
@@ -21,17 +28,21 @@ public class OrderCheckoutRootTask implements SagaTask {
 
     @Override
     public TaskResult execute(SagaNode node) {
-        log.info("[L0 ROOT] Starting checkout saga for payload={}", node.getPayload());
+        DemoTaskPayload.Order order = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Order.class);
+        commerce.beginCheckout(order.orderId());
+        log.info("[L0 ROOT] Starting checkout for order={}", order.orderId());
 
         return SagaNodeBuilder.forParent(node)
                 .withPolicy(BatchPolicy.parallel())
-                .addChild("payment-batch", "PAYMENT_BATCH", "{\"splits\":4}")
-                .addChild("fulfillment-batch", "FULFILLMENT_BATCH", "{\"warehouse\":\"DEL-01\"}")
+                .addChild("payment-batch", "PAYMENT_BATCH", DemoTaskPayload.write(order))
+                .addChild("fulfillment-batch", "FULFILLMENT_BATCH", DemoTaskPayload.write(order))
                 .buildResult();
     }
 
     @Override
     public void compensate(SagaNode node) {
-        log.warn("[L0 ROOT ROLLBACK] Cancelling checkout order {}", node.getPathKey());
+        DemoTaskPayload.Order order = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Order.class);
+        commerce.cancelOrderAfterCompensation(order.orderId());
+        log.warn("[L0 ROOT ROLLBACK] Cancelled checkout order {}", order.orderId());
     }
 }

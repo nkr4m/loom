@@ -1,5 +1,7 @@
 package com.loom.demo.tasks;
 
+import com.loom.demo.DemoCommerceService;
+import com.loom.demo.DemoTaskPayload;
 import com.loom.saga.api.SagaTask;
 import com.loom.saga.api.TaskResult;
 import com.loom.saga.model.SagaNode;
@@ -11,41 +13,64 @@ import org.springframework.stereotype.Component;
 class ReserveStockTask implements SagaTask {
 
     private static final Logger log = LoggerFactory.getLogger(ReserveStockTask.class);
+    private final DemoCommerceService commerce;
+
+    ReserveStockTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
-    public String getNodeType() { return "RESERVE_STOCK"; }
+    public String getNodeType() {
+        return "RESERVE_STOCK";
+    }
 
     @Override
-    public TaskResult execute(SagaNode node) throws Exception {
-        log.info("[L2 RESERVE] Reserving warehouse stock: {}", node.getPayload());
-        Thread.sleep(400);
+    public TaskResult execute(SagaNode node) {
+        DemoTaskPayload.Item item = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Item.class);
+        commerce.reserveStock(node.getPathKey(), new DemoCommerceService.OrderItem(
+                item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+        log.info("[L2 RESERVE] Reserved {} unit(s) of {} at {}",
+                item.quantity(), item.sku(), item.warehouse());
         return TaskResult.complete();
     }
 
     @Override
     public void compensate(SagaNode node) {
-        log.warn("[L2 RESERVE ROLLBACK] Releasing stock hold: {}", node.getPayload());
+        commerce.releaseStock(node.getPathKey());
+        log.warn("[L2 RESERVE ROLLBACK] Released reservation {}", node.getPathKey());
     }
 }
 
 @Component
-class PackItemFailTask implements SagaTask {
+class PackItemTask implements SagaTask {
 
-    private static final Logger log = LoggerFactory.getLogger(PackItemFailTask.class);
+    private static final Logger log = LoggerFactory.getLogger(PackItemTask.class);
+    private final DemoCommerceService commerce;
+
+    PackItemTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
-    public String getNodeType() { return "PACK_ITEM_FAIL"; }
+    public String getNodeType() {
+        return "PACK_ITEM";
+    }
 
     @Override
-    public TaskResult execute(SagaNode node) throws Exception {
-        log.info("[L2 PACK] Attempting to pack item (will fail permanently)...");
-        Thread.sleep(600);
-        throw new RuntimeException("Warehouse scanner offline (permanent failure)");
+    public TaskResult execute(SagaNode node) {
+        DemoTaskPayload.Item item = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Item.class);
+        commerce.packItem(new DemoCommerceService.OrderItem(
+                item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+        log.info("[L2 PACK] Packed {} for order={}", item.sku(), item.orderId());
+        return TaskResult.complete();
     }
 
     @Override
     public void compensate(SagaNode node) {
-        log.info("[L2 PACK ROLLBACK] Never called because forward execution failed.");
+        DemoTaskPayload.Item item = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Item.class);
+        commerce.unpackItem(new DemoCommerceService.OrderItem(
+                item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+        log.info("[L2 PACK ROLLBACK] Unpacked {} for order={}", item.sku(), item.orderId());
     }
 }
 
@@ -53,13 +78,31 @@ class PackItemFailTask implements SagaTask {
 class ShipOrderTask implements SagaTask {
 
     private static final Logger log = LoggerFactory.getLogger(ShipOrderTask.class);
+    private final DemoCommerceService commerce;
+
+    ShipOrderTask(DemoCommerceService commerce) {
+        this.commerce = commerce;
+    }
 
     @Override
-    public String getNodeType() { return "SHIP_ORDER"; }
+    public String getNodeType() {
+        return "SHIP_ORDER";
+    }
 
     @Override
     public TaskResult execute(SagaNode node) {
-        log.info("[L2 SHIP] Shipping order: {}", node.getPayload());
+        DemoTaskPayload.Item item = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Item.class);
+        commerce.shipItem(new DemoCommerceService.OrderItem(
+                item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+        log.info("[L2 SHIP] Marked {} shipped for order={}", item.sku(), item.orderId());
         return TaskResult.complete();
+    }
+
+    @Override
+    public void compensate(SagaNode node) {
+        DemoTaskPayload.Item item = DemoTaskPayload.read(node.getPayload(), DemoTaskPayload.Item.class);
+        commerce.voidShipment(new DemoCommerceService.OrderItem(
+                item.orderId(), item.sku(), item.warehouse(), item.quantity()));
+        log.warn("[L2 SHIP ROLLBACK] Voided shipment for {} in order={}", item.sku(), item.orderId());
     }
 }

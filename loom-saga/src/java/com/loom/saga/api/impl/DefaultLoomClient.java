@@ -5,6 +5,7 @@ import com.loom.saga.api.LoomClient;
 import com.loom.saga.engine.SagaCompensationEngine;
 import com.loom.saga.engine.SagaExecutionEngine;
 import com.loom.saga.model.SagaNode;
+import com.loom.saga.model.SagaNodeEvent;
 import com.loom.saga.repository.SagaNodeStore;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +38,13 @@ public class DefaultLoomClient implements LoomClient {
 
     @Override
     public CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload, int maxRetries) {
+        if (workflowName == null || workflowName.isBlank()) {
+            throw new IllegalArgumentException("workflowName must not be blank");
+        }
+        if (workflowName.contains(SagaNode.PATH_DELIMITER)) {
+            throw new IllegalArgumentException("workflowName must not contain '" + SagaNode.PATH_DELIMITER + "'");
+        }
+
         String rootPathKey = workflowName + SagaNode.PATH_DELIMITER + UUID.randomUUID();
 
         SagaNode rootNode = new SagaNode(
@@ -55,7 +63,7 @@ public class DefaultLoomClient implements LoomClient {
 
     @Override
     public CompletableFuture<Void> resumeWorkflow(String rootPathKey) {
-        return executionEngine.processNodeAsync(rootPathKey);
+        return executionEngine.resumeWorkflow(rootPathKey);
     }
 
     @Override
@@ -66,5 +74,15 @@ public class DefaultLoomClient implements LoomClient {
     @Override
     public List<SagaNode> getWorkflowTree(String rootPathKey) {
         return store.findWorkflowTree(rootPathKey);
+    }
+
+    @Override
+    public List<SagaNodeEvent> getWorkflowTimeline(String rootPathKey) {
+        return store.findWorkflowTimeline(rootPathKey);
+    }
+
+    @Override
+    public List<SagaNodeEvent> getNodeHistory(String pathKey) {
+        return store.findNodeHistory(pathKey);
     }
 }
