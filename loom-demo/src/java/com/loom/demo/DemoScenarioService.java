@@ -6,6 +6,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,10 +35,26 @@ public class DemoScenarioService {
                     "Fulfillment rollback",
                     "Fail the second packing station after the first item ships.",
                     "Expected: shipped work is voided, stock is released, and charged payments are refunded.",
-                    List.of("Partial fulfillment failure", "Bottom-up compensation", "Order ends cancelled"))
+                    List.of("Partial fulfillment failure", "Bottom-up compensation", "Order ends cancelled")),
+            new Scenario(
+                    "sweeper-recovery",
+                    "Resilience",
+                    "Sweeper recovery",
+                    "Seed an in-progress fulfillment workflow with an expired worker lease.",
+                    "Expected: the recovery sweeper detects the expired root and resumes unfinished work.",
+                    List.of("Expired RUNNING lease", "Automatic lease theft", "Mid-batch recovery"))
     );
 
     private final JdbcTemplate jdbc;
+
+    private static final String INSERT_NODE_SQL = """
+            INSERT INTO saga_node (
+                version, path_key, node_type, depth, sequence_order,
+                state, failure_policy, batch_mode, max_concurrency,
+                retry_count, max_retries, locked_by, lease_expires_at,
+                payload_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
 
     public DemoScenarioService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -103,6 +121,64 @@ public class DemoScenarioService {
         }
 
         return new PreparedOrder(orderId, scenario);
+    }
+
+    public String prepareSweeperRecovery(PreparedOrder prepared) {
+        String runId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String rootPathKey = "FULFILLMENT_BATCH::sweeper-" + runId;
+        Timestamp expired = Timestamp.from(Instant.now().minusSeconds(120));
+        Timestamp now = Timestamp.from(Instant.now());
+
+        DemoTaskPayload.Item firstItem = new DemoTaskPayload.Item(
+                prepared.orderId(), "SKU-ALPHA", "WH-" + runId + "-1", 1);
+        DemoTaskPayload.Item stuckItem = new DemoTaskPayload.Item(
+                prepared.orderId(), "SKU-ALPHA", "WH-" + runId + "-1", 1);
+        DemoTaskPayload.Item pendingItem = new DemoTaskPayload.Item(
+                prepared.orderId(), "SKU-BETA", "WH-" + runId + "-2", 1);
+
+        insertNode(rootPathKey, "FULFILLMENT_BATCH", 0, 0,
+                "RUNNING", "ABORT_PARENT", "SEQUENTIAL", null,
+                0, 3, "dead-sweeper-worker", expired,
+                DemoTaskPayload.write(new DemoTaskPayload.Order(prepared.orderId())), now);
+
+        insertNode(rootPathKey + "::step-1-reserve", "RESERVE_STOCK", 1, 0,
+                "COMPLETED", "ABORT_PARENT", null, null,
+                0, 3, null, null,
+                DemoTaskPayload.write(firstItem), now);
+
+        insertNode(rootPathKey + "::step-2-ship-a", "SHIP_ORDER", 1, 1,
+                "RUNNING", "ABORT_PARENT", null, null,
+                1, 3, "dead-sweeper-worker", expired,
+                DemoTaskPayload.write(stuckItem), now);
+
+        insertNode(rootPathKey + "::step-3-ship-b", "SHIP_ORDER", 1, 2,
+                "PENDING", "ABORT_PARENT", null, null,
+                0, 3, null, null,
+                DemoTaskPayload.write(pendingItem), now);
+
+        jdbc.update(
+                "UPDATE demo_order SET status = 'PROCESSING' "
+                        + "WHERE order_id = ? AND status = 'PENDING'",
+                prepared.orderId());
+        jdbc.update(
+                "UPDATE demo_order_item SET status = 'PACKED' "
+                        + "WHERE order_id = ?",
+                prepared.orderId());
+
+        return rootPathKey;
+    }
+
+    private void insertNode(
+            String pathKey, String nodeType, int depth, int sequence,
+            String state, String failurePolicy, String batchMode, Integer maxConcurrency,
+            int retryCount, int maxRetries, String lockedBy, Timestamp leaseExpiresAt,
+            String payload, Timestamp now) {
+        jdbc.update(
+                INSERT_NODE_SQL,
+                0L, pathKey, nodeType, depth, sequence,
+                state, failurePolicy, batchMode, maxConcurrency,
+                retryCount, maxRetries, lockedBy, leaseExpiresAt,
+                payload, now, now);
     }
 
     public record Scenario(

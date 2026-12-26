@@ -44,6 +44,21 @@ public class DemoScenarioController {
     @PostMapping("/{scenarioId}/run")
     public ResponseEntity<ScenarioRun> runScenario(@PathVariable String scenarioId) {
         DemoScenarioService.PreparedOrder prepared = scenarioService.prepareScenario(scenarioId);
+
+        if ("sweeper-recovery".equals(scenarioId)) {
+            String rootPathKey = scenarioService.prepareSweeperRecovery(prepared);
+            return ResponseEntity.accepted().body(new ScenarioRun(
+                    scenarioId,
+                    prepared.scenario().title(),
+                    prepared.orderId(),
+                    rootPathKey,
+                    UriComponentsBuilder.fromPath("/api/sagas/details")
+                            .queryParam("rootPathKey", rootPathKey)
+                            .build()
+                            .encode()
+                            .toUriString()));
+        }
+
         String payload = DemoTaskPayload.write(new DemoTaskPayload.Order(prepared.orderId()));
         var completion = loomClient.startWorkflow(ROOT_NODE_TYPE, payload);
 
