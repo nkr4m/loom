@@ -13,6 +13,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+import org.springframework.dao.DataIntegrityViolationException;
+import java.util.Optional;
+
 @Service
 public class DefaultLoomClient implements LoomClient {
 
@@ -33,16 +36,38 @@ public class DefaultLoomClient implements LoomClient {
 
     @Override
     public CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload) {
-        return startWorkflow(workflowName, initialPayload, DEFAULT_MAX_RETRIES);
+        return startWorkflow(workflowName, initialPayload, DEFAULT_MAX_RETRIES, null);
     }
 
     @Override
     public CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload, int maxRetries) {
+        return startWorkflow(workflowName, initialPayload, maxRetries, null);
+    }
+
+    @Override
+    public CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload, String idempotencyKey) {
+        return startWorkflow(workflowName, initialPayload, DEFAULT_MAX_RETRIES, idempotencyKey);
+    }
+
+    @Override
+    public CompletableFuture<Void> startWorkflow(
+            String workflowName,
+            String initialPayload,
+            int maxRetries,
+            String idempotencyKey) {
         if (workflowName == null || workflowName.isBlank()) {
             throw new IllegalArgumentException("workflowName must not be blank");
         }
         if (workflowName.contains(SagaNode.PATH_DELIMITER)) {
             throw new IllegalArgumentException("workflowName must not contain '" + SagaNode.PATH_DELIMITER + "'");
+        }
+
+        String normalizedKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey : null;
+        if (normalizedKey != null) {
+            Optional<SagaNode> existing = store.findByIdempotencyKey(normalizedKey);
+            if (existing.isPresent()) {
+                return CompletableFuture.completedFuture(null);
+            }
         }
 
         String rootPathKey = workflowName + SagaNode.PATH_DELIMITER + UUID.randomUUID();
@@ -56,8 +81,17 @@ public class DefaultLoomClient implements LoomClient {
                 maxRetries,
                 initialPayload
         );
+        rootNode.setIdempotencyKey(normalizedKey);
 
-        store.save(rootNode);
+        try {
+            store.save(rootNode);
+        } catch (DataIntegrityViolationException ex) {
+            if (normalizedKey != null && store.findByIdempotencyKey(normalizedKey).isPresent()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            throw ex;
+        }
+
         return executionEngine.processNodeAsync(rootPathKey);
     }
 

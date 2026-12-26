@@ -25,6 +25,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
+import com.loom.common.exception.NonRetryableLoomException;
+
 @Service
 public class SagaExecutionEngine {
 
@@ -131,14 +133,13 @@ public class SagaExecutionEngine {
             }
         }
 
-        // 4. Mark COMPLETED atomically (clears lease)
+        // 4. Mark COMPLETED atomically (clears lease and persists outputJson)
         long durationMs = System.currentTimeMillis() - startMs;
-        store.transitionStateWithEvent(
+        String outputJson = result != null ? result.outputJson() : null;
+        store.completeNode(
                 pathKey,
-                SagaNodeState.RUNNING,
-                SagaNodeState.COMPLETED,
                 attemptRef[0],
-                null,
+                outputJson,
                 "{\"durationMs\":" + durationMs + "}"
         );
         log.info("Completed node [{}] ({}ms)", pathKey, durationMs);
@@ -204,6 +205,9 @@ public class SagaExecutionEngine {
             }
 
             case FAILED -> {
+                if (node.getFailurePolicy() == FailurePolicy.ABORT_WORKFLOW) {
+                    throw new WorkflowAbortException("Node [" + pathKey + "] was FAILED with ABORT_WORKFLOW before crash");
+                }
                 if (node.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {
                     log.warn("Recovery skipping FAILED node [{}] with IGNORE_AND_PROCEED", pathKey);
                     return;
@@ -258,6 +262,10 @@ public class SagaExecutionEngine {
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 throw new LoomException("Interrupted while executing node " + node.getPathKey(), ie);
+            } catch (NonRetryableLoomException nre) {
+                log.warn("Node [{}] threw NonRetryableLoomException. Skipping remaining retries.",
+                        node.getPathKey());
+                throw nre;
             } catch (Exception ex) {
                 if (attempt == maxRetries) {
                     throw (ex instanceof RuntimeException re) ? re : new LoomException(ex.getMessage(), ex);
@@ -362,7 +370,7 @@ public class SagaExecutionEngine {
         }
     }
 
-    private void handleForwardFailure(SagaNode node, int attempt, Exception e) {
+private void handleForwardFailure(SagaNode node, int attempt, Exception e) {
         String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         store.transitionStateWithEvent(
                 node.getPathKey(),
@@ -373,6 +381,10 @@ public class SagaExecutionEngine {
                 null
         );
         log.error("Node [{}] permanently FAILED after attempt {}: {}", node.getPathKey(), attempt, error);
+
+        if (node.getFailurePolicy() == FailurePolicy.ABORT_WORKFLOW) {
+            throw new WorkflowAbortException("Workflow abort triggered by [" + node.getPathKey() + "]: " + error, e);
+        }
 
         if (node.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {
             log.warn("Node [{}] has policy IGNORE_AND_PROCEED. Continuing parent batch.", node.getPathKey());
@@ -389,6 +401,14 @@ public class SagaExecutionEngine {
         compensationEngine.compensateSubtree(parent.getPathKey());
         store.transitionStateWithError(parent.getPathKey(), SagaNodeState.RUNNING, SagaNodeState.ABORTED, error);
 
+        boolean abortWorkflow = WorkflowAbortException.isPresentIn(e)
+                || parent.getFailurePolicy() == FailurePolicy.ABORT_WORKFLOW;
+        if (abortWorkflow) {
+            throw (e instanceof WorkflowAbortException wae)
+                    ? wae
+                    : new WorkflowAbortException("Workflow abort triggered at [" + parent.getPathKey() + "]: " + error, e);
+        }
+
         if (parent.getFailurePolicy() == FailurePolicy.IGNORE_AND_PROCEED) {
             log.warn("Parent [{}] has policy IGNORE_AND_PROCEED. Containing rollback at this subtree.",
                     parent.getPathKey());
@@ -397,7 +417,6 @@ public class SagaExecutionEngine {
 
         throw new LoomException("Subtree aborted [" + parent.getPathKey() + "]: " + error, e);
     }
-
     private void sleepUninterruptibly(long millis) {
         if (millis <= 0) {
             return;

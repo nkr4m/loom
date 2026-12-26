@@ -82,6 +82,12 @@ public class SagaNode {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "idempotency_key", unique = true, length = 256)
+    private String idempotencyKey;
+
+    @Column(name = "output_json", columnDefinition = "TEXT")
+    private String outputJson;
+
     protected SagaNode() {
         // Required by JPA
     }
@@ -191,4 +197,12 @@ public class SagaNode {
     public Instant getCreatedAt() { return createdAt; }
 
     public Instant getUpdatedAt() { return updatedAt; }
+
+    public String getIdempotencyKey() { return idempotencyKey; }
+
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
+
+    public String getOutputJson() { return outputJson; }
+
+    public void setOutputJson(String outputJson) { this.outputJson = outputJson; }
 }

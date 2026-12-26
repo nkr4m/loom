@@ -81,4 +81,8 @@ public class SagaNodeBuilder {
     public TaskResult buildResult() {
         return TaskResult.fanOut(children, batchPolicy);
     }
+    
+    public TaskResult buildResult(String outputJson) {
+        return TaskResult.fanOut(children, batchPolicy, outputJson);
+    }
 }

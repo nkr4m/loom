@@ -137,4 +137,18 @@ public interface SagaNodeRepository extends JpaRepository<SagaNode, Long> {
            "AND (s.leaseExpiresAt IS NULL OR s.leaseExpiresAt <= :now) " +
            "ORDER BY s.leaseExpiresAt ASC NULLS FIRST")
     List<String> findExpiredActiveRoots(@Param("now") Instant now, Pageable pageable);
+
+    Optional<SagaNode> findByIdempotencyKey(String idempotencyKey);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE SagaNode s SET s.state = com.loom.common.model.SagaNodeState.COMPLETED, " +
+           "s.outputJson = :outputJson, s.lockedBy = null, s.leaseExpiresAt = null, " +
+           "s.version = s.version + 1, s.updatedAt = :now " +
+           "WHERE s.pathKey = :pathKey AND s.state = com.loom.common.model.SagaNodeState.RUNNING")
+    int completeNodeWithOutput(
+            @Param("pathKey") String pathKey,
+            @Param("outputJson") String outputJson,
+            @Param("now") Instant now
+    );
+
 }

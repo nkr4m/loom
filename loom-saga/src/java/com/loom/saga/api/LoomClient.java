@@ -30,4 +30,8 @@ public interface LoomClient {
      * Fetches the chronological event log for a single node across attempts.
      */
     List<SagaNodeEvent> getNodeHistory(String pathKey);
+
+    CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload, String idempotencyKey);
+
+    CompletableFuture<Void> startWorkflow(String workflowName, String initialPayload, int maxRetries, String idempotencyKey);
 }

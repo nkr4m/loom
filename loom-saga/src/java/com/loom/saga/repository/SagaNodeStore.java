@@ -262,4 +262,26 @@ public class SagaNodeStore {
         return nodeRepository.findExpiredActiveRoots(
                 Instant.now(), PageRequest.of(0, Math.max(1, batchSize)));
     }
+
+    @Transactional(readOnly = true)
+    public Optional<SagaNode> findByIdempotencyKey(String idempotencyKey) {
+        return nodeRepository.findByIdempotencyKey(idempotencyKey);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean completeNode(String pathKey, Integer attempt, String outputJson, String metadataJson) {
+        Instant now = Instant.now();
+        boolean updated = nodeRepository.completeNodeWithOutput(pathKey, outputJson, now) == 1;
+        if (updated) {
+            eventRepository.save(new SagaNodeEvent(
+                    SagaNode.extractRootPathKey(pathKey),
+                    pathKey,
+                    SagaEventType.NODE_COMPLETED,
+                    attempt,
+                    null,
+                    metadataJson,
+                    now));
+        }
+        return updated;
+    }
 }

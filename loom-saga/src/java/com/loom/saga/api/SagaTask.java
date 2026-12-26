@@ -45,8 +45,8 @@ public interface SagaTask {
      * What the engine should do if this node exhausts all retries.
      */
     default FailurePolicy failurePolicy() {
-        return FailurePolicy.COMPENSATE;
-    }
+    return FailurePolicy.ABORT_PARENT;
+}
 
     /**
      * Forward business logic for a single node.

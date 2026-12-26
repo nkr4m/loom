@@ -10,9 +10,13 @@ public enum FailurePolicy {
     /**
      * Mark this node as FAILED, record its error, and allow siblings
      * and the parent batch to continue normally.
+     * On a parent batch, still rolls back its own children, then stops the cascade.
      */
     IGNORE_AND_PROCEED,
-    
-    COMPENSATE, // Abort workflow and roll back completed nodes
-    IGNORE      // Mark node FAILED, but let the parent workflow continue
+
+    /**
+     * Emergency brake: Fail and tear down the entire workflow to the root,
+     * bypassing any intermediate IGNORE_AND_PROCEED parent boundaries.
+     */
+    ABORT_WORKFLOW
 }

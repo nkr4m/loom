@@ -1,5 +1,6 @@
 package com.loom.saga.engine;
 
+import com.loom.common.exception.NonRetryableLoomException;
 import com.loom.common.model.SagaEventType;
 import com.loom.common.model.SagaNodeState;
 import com.loom.saga.api.SagaTask;
@@ -153,8 +154,10 @@ public class SagaCompensationEngine {
                 return;
             } catch (Exception e) {
                 String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                if (attempt == DEFAULT_COMPENSATION_MAX_RETRIES) {
-                    log.error("CRITICAL: Compensation exhausted retries for node {}", pathKey, e);
+                boolean nonRetryable = e instanceof NonRetryableLoomException;
+                if (nonRetryable || attempt == DEFAULT_COMPENSATION_MAX_RETRIES) {
+                    log.error("CRITICAL: Compensation failed for node {} (nonRetryable={})",
+                            pathKey, nonRetryable, e);
                     store.transitionStateWithEvent(
                             pathKey,
                             SagaNodeState.COMPENSATING,
