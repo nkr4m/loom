@@ -41,13 +41,9 @@ public class SagaCompensationEngine {
         List<SagaNode> pendingNodes = store.findDescendantsByStateBottomUp(
                 ancestorPathKey, SagaNodeState.PENDING);
         for (SagaNode pending : pendingNodes) {
-            boolean aborted = store.transitionStateWithEvent(
+            boolean aborted = store.abortPendingNode(
                     pending.getPathKey(),
-                    SagaNodeState.PENDING,
-                    SagaNodeState.ABORTED,
-                    null,
-                    "Skipped (never executed) — subtree aborted: " + ancestorPathKey,
-                    null
+                    "Skipped (never executed) — subtree aborted: " + ancestorPathKey
             );
             if (aborted) {
                 log.info("Aborted pending node: {}", pending.getPathKey());
@@ -70,14 +66,30 @@ public class SagaCompensationEngine {
     public void abortWorkflow(String rootPathKey) {
         compensateSubtree(rootPathKey);
 
+        String workerId = leaseManager.getWorkerId();
         store.findByPathKey(rootPathKey).ifPresent(root -> {
             if (root.getState() == SagaNodeState.COMPLETED) {
                 compensateSingleNode(root);
             } else if (root.getState() == SagaNodeState.COMPENSATING) {
                 compensateStuckNode(root);
-            } else if (root.getState() == SagaNodeState.PENDING || root.getState() == SagaNodeState.RUNNING) {
-                store.transitionStateWithError(
-                        rootPathKey, root.getState(), SagaNodeState.ABORTED, "Manually aborted");
+            } else if (root.getState() == SagaNodeState.PENDING) {
+                store.abortPendingNode(rootPathKey, "Manually aborted");
+            } else if (root.getState() == SagaNodeState.RUNNING) {
+                boolean claimed = store.claimWithLease(
+                        rootPathKey,
+                        SagaNodeState.RUNNING,
+                        SagaNodeState.RUNNING,
+                        workerId,
+                        leaseManager.computeLeaseExpiry()
+                );
+                if (claimed || store.stealExpiredLease(
+                        rootPathKey,
+                        SagaNodeState.RUNNING,
+                        workerId,
+                        leaseManager.computeLeaseExpiry())) {
+                    store.transitionStateWithError(
+                            rootPathKey, workerId, SagaNodeState.RUNNING, SagaNodeState.ABORTED, "Manually aborted");
+                }
             }
         });
     }
@@ -87,10 +99,11 @@ public class SagaCompensationEngine {
      */
     public void compensateStuckNode(SagaNode node) {
         String pathKey = node.getPathKey();
+        String workerId = leaseManager.getWorkerId();
         boolean stolen = store.stealExpiredLease(
                 pathKey,
                 SagaNodeState.COMPENSATING,
-                leaseManager.getWorkerId(),
+                workerId,
                 leaseManager.computeLeaseExpiry()
         );
         if (!stolen) {
@@ -99,36 +112,37 @@ public class SagaCompensationEngine {
         }
 
         log.warn("Resuming stuck COMPENSATING node [{}] (lease stolen)", pathKey);
-        runCompensationWithLease(node);
+        runCompensationWithLease(node, workerId);
     }
 
     private void compensateSingleNode(SagaNode node) {
         String pathKey = node.getPathKey();
+        String workerId = leaseManager.getWorkerId();
         boolean claimed = store.claimWithLease(
                 pathKey,
                 SagaNodeState.COMPLETED,
                 SagaNodeState.COMPENSATING,
-                leaseManager.getWorkerId(),
+                workerId,
                 leaseManager.computeLeaseExpiry()
         );
         if (!claimed) {
             return; // Already compensated or claimed by another rollback pass
         }
 
-        runCompensationWithLease(node);
+        runCompensationWithLease(node, workerId);
     }
 
-    private void runCompensationWithLease(SagaNode node) {
+    private void runCompensationWithLease(SagaNode node, String workerId) {
         String pathKey = node.getPathKey();
         leaseManager.track(pathKey);
         try {
-            executeCompensationWithRetries(node);
+            executeCompensationWithRetries(node, workerId);
         } finally {
             leaseManager.untrack(pathKey);
         }
     }
 
-    private void executeCompensationWithRetries(SagaNode node) {
+    private void executeCompensationWithRetries(SagaNode node, String workerId) {
         String pathKey = node.getPathKey();
         long overallStartMs = System.currentTimeMillis();
 
@@ -142,15 +156,20 @@ public class SagaCompensationEngine {
                 task.compensate(node);
 
                 long durationMs = System.currentTimeMillis() - overallStartMs;
-                store.transitionStateWithEvent(
+                boolean transitioned = store.transitionStateWithEvent(
                         pathKey,
+                        workerId,
                         SagaNodeState.COMPENSATING,
                         SagaNodeState.COMPENSATED,
                         attempt + 1,
                         null,
                         "{\"durationMs\":" + durationMs + "}"
                 );
-                log.info("Compensated node: {} ({}ms)", pathKey, durationMs);
+                if (!transitioned) {
+                    log.warn("Fencing rejected COMPENSATED transition for [{}] by worker={}", pathKey, workerId);
+                } else {
+                    log.info("Compensated node: {} ({}ms)", pathKey, durationMs);
+                }
                 return;
             } catch (Exception e) {
                 String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
@@ -158,14 +177,19 @@ public class SagaCompensationEngine {
                 if (nonRetryable || attempt == DEFAULT_COMPENSATION_MAX_RETRIES) {
                     log.error("CRITICAL: Compensation failed for node {} (nonRetryable={})",
                             pathKey, nonRetryable, e);
-                    store.transitionStateWithEvent(
+                    boolean transitioned = store.transitionStateWithEvent(
                             pathKey,
+                            workerId,
                             SagaNodeState.COMPENSATING,
                             SagaNodeState.COMPENSATION_FAILED,
                             attempt + 1,
                             "Compensation failed: " + errMsg,
                             null
                     );
+                    if (!transitioned) {
+                        log.warn("Fencing rejected COMPENSATION_FAILED transition for [{}] by worker={}",
+                                pathKey, workerId);
+                    }
                     return;
                 }
 

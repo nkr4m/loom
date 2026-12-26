@@ -5,9 +5,8 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Component;
 
-import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -18,41 +17,37 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-@Service
+@Component
 public class SagaLeaseManager {
 
     private static final Logger log = LoggerFactory.getLogger(SagaLeaseManager.class);
 
     private final SagaNodeStore store;
     private final String workerId;
-    private final Duration leaseDuration;
-    private final Set<String> activeLeases = ConcurrentHashMap.newKeySet();
-    private final ScheduledExecutorService heartbeatScheduler;
+    private final Duration leaseTtl;
+    private final Set<String> trackedPathKeys = ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService heartbeatExecutor;
 
     public SagaLeaseManager(
             SagaNodeStore store,
-            @Value("${loom.lease.duration-seconds:30}") long leaseDurationSeconds,
-            @Value("${loom.lease.heartbeat-interval-seconds:10}") long heartbeatIntervalSeconds) {
+            @Value("${loom.saga.worker-id:}") String configuredWorkerId,
+            @Value("${loom.saga.lease-ttl:30s}") Duration leaseTtl,
+            @Value("${loom.saga.heartbeat-interval:10s}") Duration heartbeatInterval) {
         this.store = store;
-        this.workerId = resolveWorkerId();
-        this.leaseDuration = Duration.ofSeconds(Math.max(5, leaseDurationSeconds));
-        long intervalSeconds = Math.max(1, Math.min(heartbeatIntervalSeconds, this.leaseDuration.toSeconds() / 2));
-
-        this.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        this.workerId = (configuredWorkerId == null || configuredWorkerId.isBlank())
+                ? "worker-" + UUID.randomUUID()
+                : configuredWorkerId;
+        this.leaseTtl = leaseTtl;
+        this.heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "loom-lease-heartbeat");
             t.setDaemon(true);
             return t;
         });
-
-        this.heartbeatScheduler.scheduleAtFixedRate(
-                this::renewActiveLeases,
-                intervalSeconds,
-                intervalSeconds,
-                TimeUnit.SECONDS
-        );
-
-        log.info("SagaLeaseManager started (workerId={}, leaseDuration={}s, heartbeatInterval={}s)",
-                workerId, this.leaseDuration.toSeconds(), intervalSeconds);
+        this.heartbeatExecutor.scheduleWithFixedDelay(
+                this::renewActiveLeasesSafely,
+                heartbeatInterval.toMillis(),
+                heartbeatInterval.toMillis(),
+                TimeUnit.MILLISECONDS);
     }
 
     public String getWorkerId() {
@@ -60,44 +55,46 @@ public class SagaLeaseManager {
     }
 
     public Instant computeLeaseExpiry() {
-        return Instant.now().plus(leaseDuration);
+        return Instant.now().plus(leaseTtl);
     }
 
     public void track(String pathKey) {
-        activeLeases.add(pathKey);
+        trackedPathKeys.add(pathKey);
     }
 
     public void untrack(String pathKey) {
-        activeLeases.remove(pathKey);
+        trackedPathKeys.remove(pathKey);
     }
 
-    private void renewActiveLeases() {
-        if (activeLeases.isEmpty()) {
+    private void renewActiveLeasesSafely() {
+        if (trackedPathKeys.isEmpty()) {
             return;
         }
-        List<String> snapshot = List.copyOf(activeLeases);
+        List<String> snapshot = List.copyOf(trackedPathKeys);
+        Instant nextExpiry = computeLeaseExpiry();
         try {
-            int renewed = store.renewLeases(snapshot, workerId, computeLeaseExpiry());
-            log.debug("Renewed {}/{} active leases for worker {}", renewed, snapshot.size(), workerId);
-        } catch (Exception e) {
-            log.warn("Failed to renew {} active leases for worker {}: {}",
-                    snapshot.size(), workerId, e.getMessage());
+            int renewed = store.renewLeases(snapshot, workerId, nextExpiry);
+            if (renewed < snapshot.size()) {
+                log.warn(
+                        "Heartbeat fenced for worker={}: renewed {}/{} tracked leases (some may have completed or been stolen)",
+                        workerId, renewed, snapshot.size());
+            }
+        } catch (Exception ex) {
+            log.warn("Lease heartbeat failed for worker={} ({} keys)", workerId, snapshot.size(), ex);
         }
-    }
-
-    private String resolveWorkerId() {
-        String host = "loom-node";
-        try {
-            host = InetAddress.getLocalHost().getHostName();
-        } catch (Exception ignored) {
-            // Fall back to default prefix
-        }
-        return host + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     @PreDestroy
     public void shutdown() {
-        heartbeatScheduler.shutdownNow();
-        activeLeases.clear();
+        heartbeatExecutor.shutdown();
+        try {
+            if (!heartbeatExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                heartbeatExecutor.shutdownNow();
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            heartbeatExecutor.shutdownNow();
+        }
+        trackedPathKeys.clear();
     }
 }

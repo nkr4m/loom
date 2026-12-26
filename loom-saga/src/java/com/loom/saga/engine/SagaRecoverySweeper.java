@@ -1,6 +1,7 @@
 package com.loom.saga.engine;
 
 import com.loom.saga.repository.SagaNodeStore;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,7 +11,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 @ConditionalOnProperty(
@@ -27,6 +30,7 @@ public class SagaRecoverySweeper {
     private final SagaExecutionEngine executionEngine;
     private final int batchSize;
     private final Set<String> inFlightRecoveries = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
 
     public SagaRecoverySweeper(
             SagaNodeStore store,
@@ -43,6 +47,10 @@ public class SagaRecoverySweeper {
             initialDelayString = "${loom.recovery.initial-delay-ms:5000}"
     )
     public void sweepExpiredWorkflows() {
+        if (shuttingDown.get()) {
+            return;
+        }
+
         List<String> expiredRoots;
         try {
             expiredRoots = store.findExpiredActiveRoots(batchSize);
@@ -57,14 +65,23 @@ public class SagaRecoverySweeper {
 
         log.info("Recovery sweep found {} expired workflow root(s)", expiredRoots.size());
         for (String rootPathKey : expiredRoots) {
+            if (shuttingDown.get()) {
+                break;
+            }
             if (!inFlightRecoveries.add(rootPathKey)) {
                 log.debug("Skipping [{}] — recovery already in flight on this worker", rootPathKey);
                 continue;
             }
 
+            CompletableFuture<Void> future = null;
             try {
                 log.info("Triggering automatic recovery for workflow [{}]", rootPathKey);
-                executionEngine.resumeWorkflow(rootPathKey).whenComplete((ignored, ex) -> {
+                future = executionEngine.resumeWorkflow(rootPathKey);
+                if (future == null) {
+                    inFlightRecoveries.remove(rootPathKey);
+                    continue;
+                }
+                future.whenComplete((ignored, ex) -> {
                     inFlightRecoveries.remove(rootPathKey);
                     if (ex != null) {
                         log.error("Automatic recovery failed for workflow [{}]: {}",
@@ -78,5 +95,12 @@ public class SagaRecoverySweeper {
                 log.error("Failed to dispatch recovery for workflow [{}]", rootPathKey, e);
             }
         }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        shuttingDown.set(true);
+        log.info("SagaRecoverySweeper stopping new recovery dispatches ({} in-flight)",
+                inFlightRecoveries.size());
     }
 }

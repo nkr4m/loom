@@ -50,14 +50,20 @@ public class SagaNodeStore {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public List<SagaNode> saveChildrenWithPolicy(
             String parentPathKey,
+            String workerId,
             List<SagaNode> children,
             BatchPolicy policy) {
         Instant now = Instant.now();
-        nodeRepository.updateBatchPolicy(
+        int updated = nodeRepository.updateBatchPolicyFenced(
                 parentPathKey,
+                workerId,
                 policy.mode().name(),
                 policy.maxConcurrency(),
                 now);
+        if (updated == 0) {
+            return List.of();
+        }
+
         List<SagaNode> saved = nodeRepository.saveAllAndFlush(children);
         List<SagaNodeEvent> events = saved.stream()
                 .map(n -> createdEventFor(n, now))
@@ -156,29 +162,36 @@ public class SagaNodeStore {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public boolean transitionState(String pathKey, SagaNodeState expected, SagaNodeState target) {
-        return transitionStateWithEvent(pathKey, expected, target, null, null, null);
+    public boolean transitionState(
+            String pathKey,
+            String workerId,
+            SagaNodeState expected,
+            SagaNodeState target) {
+        return transitionStateWithEvent(pathKey, workerId, expected, target, null, null, null);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean transitionStateWithError(
             String pathKey,
+            String workerId,
             SagaNodeState expected,
             SagaNodeState target,
             String errorMessage) {
-        return transitionStateWithEvent(pathKey, expected, target, null, errorMessage, null);
+        return transitionStateWithEvent(pathKey, workerId, expected, target, null, errorMessage, null);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean transitionStateWithEvent(
             String pathKey,
+            String workerId,
             SagaNodeState expected,
             SagaNodeState target,
             Integer attempt,
             String message,
             String metadataJson) {
         Instant now = Instant.now();
-        boolean updated = nodeRepository.transitionStateAtomically(pathKey, expected, target, now) == 1;
+        boolean updated = nodeRepository.transitionStateAtomicallyFenced(
+                pathKey, workerId, expected, target, now) == 1;
         if (updated) {
             SagaEventType eventType = mapStateToEventType(expected, target);
             if (eventType != null) {
@@ -196,9 +209,14 @@ public class SagaNodeStore {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordRetryAttempt(String pathKey, int attempt, long backoffMs, String errorMessage) {
+    public boolean recordRetryAttempt(
+            String pathKey,
+            String workerId,
+            int attempt,
+            long backoffMs,
+            String errorMessage) {
         Instant now = Instant.now();
-        if (nodeRepository.incrementRetryCount(pathKey, now) == 1) {
+        if (nodeRepository.incrementRetryCountFenced(pathKey, workerId, now) == 1) {
             eventRepository.save(new SagaNodeEvent(
                     SagaNode.extractRootPathKey(pathKey),
                     pathKey,
@@ -207,7 +225,9 @@ public class SagaNodeStore {
                     errorMessage,
                     "{\"backoffMs\":" + backoffMs + "}",
                     now));
+            return true;
         }
+        return false;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -269,9 +289,15 @@ public class SagaNodeStore {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public boolean completeNode(String pathKey, Integer attempt, String outputJson, String metadataJson) {
+    public boolean completeNode(
+            String pathKey,
+            String workerId,
+            Integer attempt,
+            String outputJson,
+            String metadataJson) {
         Instant now = Instant.now();
-        boolean updated = nodeRepository.completeNodeWithOutput(pathKey, outputJson, now) == 1;
+        boolean updated = nodeRepository.completeNodeWithOutputFenced(
+                pathKey, workerId, outputJson, now) == 1;
         if (updated) {
             eventRepository.save(new SagaNodeEvent(
                     SagaNode.extractRootPathKey(pathKey),
@@ -280,6 +306,23 @@ public class SagaNodeStore {
                     attempt,
                     null,
                     metadataJson,
+                    now));
+        }
+        return updated;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean abortPendingNode(String pathKey, String reason) {
+        Instant now = Instant.now();
+        boolean updated = nodeRepository.abortPendingNode(pathKey, now) == 1;
+        if (updated) {
+            eventRepository.save(new SagaNodeEvent(
+                    SagaNode.extractRootPathKey(pathKey),
+                    pathKey,
+                    SagaEventType.NODE_ABORTED,
+                    null,
+                    reason,
+                    null,
                     now));
         }
         return updated;
