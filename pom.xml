@@ -33,6 +33,7 @@
         <module>loom-common</module>
         <module>loom-saga</module>
         <module>loom-demo</module>
+        <module>loom-outbox</module>
     </modules>
 
     <dependencyManagement>
