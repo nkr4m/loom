@@ -1,5 +1,7 @@
 package com.loom.saga.repository;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.loom.common.model.BatchPolicy;
 import com.loom.common.model.SagaEventType;
 import com.loom.common.model.SagaNodeState;
@@ -13,7 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -21,12 +25,15 @@ public class SagaNodeStore {
 
     private final SagaNodeRepository nodeRepository;
     private final SagaNodeEventRepository eventRepository;
+    private final ObjectMapper objectMapper;
 
     public SagaNodeStore(
             SagaNodeRepository nodeRepository,
-            SagaNodeEventRepository eventRepository) {
+            SagaNodeEventRepository eventRepository,
+            ObjectMapper objectMapper) {
         this.nodeRepository = nodeRepository;
         this.eventRepository = eventRepository;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -121,7 +128,7 @@ public class SagaNodeStore {
                         eventType,
                         null,
                         null,
-                        "{\"workerId\":\"" + workerId + "\"}",
+                        toJson(Map.of("workerId", workerId)),
                         now));
             }
         }
@@ -141,13 +148,16 @@ public class SagaNodeStore {
             SagaEventType eventType = (expectedState == SagaNodeState.COMPENSATING)
                     ? SagaEventType.COMPENSATION_STARTED
                     : SagaEventType.NODE_STARTED;
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("workerId", workerId);
+            meta.put("recovered", true);
             eventRepository.save(new SagaNodeEvent(
                     SagaNode.extractRootPathKey(pathKey),
                     pathKey,
                     eventType,
                     null,
                     "Lease stolen after expiry by worker " + workerId,
-                    "{\"workerId\":\"" + workerId + "\",\"recovered\":true}",
+                    toJson(meta),
                     now));
         }
         return stolen;
@@ -161,7 +171,6 @@ public class SagaNodeStore {
         return nodeRepository.renewLeases(pathKeys, workerId, leaseExpiresAt, Instant.now());
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean transitionState(
             String pathKey,
             String workerId,
@@ -170,7 +179,6 @@ public class SagaNodeStore {
         return transitionStateWithEvent(pathKey, workerId, expected, target, null, null, null);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean transitionStateWithError(
             String pathKey,
             String workerId,
@@ -223,42 +231,34 @@ public class SagaNodeStore {
                     SagaEventType.NODE_RETRIED,
                     attempt,
                     errorMessage,
-                    "{\"backoffMs\":" + backoffMs + "}",
+                    toJson(Map.of("backoffMs", backoffMs)),
                     now));
             return true;
         }
         return false;
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordEvent(
-            String pathKey,
-            SagaEventType eventType,
-            Integer attempt,
-            String message,
-            String metadataJson) {
-        eventRepository.save(new SagaNodeEvent(
-                SagaNode.extractRootPathKey(pathKey),
-                pathKey,
-                eventType,
-                attempt,
-                message,
-                metadataJson,
-                Instant.now()));
-    }
-
     private SagaNodeEvent createdEventFor(SagaNode node, Instant now) {
-        String metadata = "{\"depth\":" + node.getDepth()
-                + ",\"failurePolicy\":\"" + node.getFailurePolicy().name()
-                + "\",\"maxRetries\":" + node.getMaxRetries() + "}";
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("depth", node.getDepth());
+        meta.put("failurePolicy", node.getFailurePolicy().name());
+        meta.put("maxRetries", node.getMaxRetries());
         return new SagaNodeEvent(
                 node.resolveRootPathKey(),
                 node.getPathKey(),
                 SagaEventType.NODE_CREATED,
                 null,
                 "Node created with type=" + node.getNodeType(),
-                metadata,
+                toJson(meta),
                 now);
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize saga event metadata", e);
+        }
     }
 
     private SagaEventType mapStateToEventType(SagaNodeState expected, SagaNodeState target) {
@@ -326,5 +326,22 @@ public class SagaNodeStore {
                     now));
         }
         return updated;
+    }
+    
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordEvent(
+            String pathKey,
+            SagaEventType eventType,
+            Integer attempt,
+            String message,
+            String metadataJson) {
+        eventRepository.save(new SagaNodeEvent(
+                SagaNode.extractRootPathKey(pathKey),
+                pathKey,
+                eventType,
+                attempt,
+                message,
+                metadataJson,
+                Instant.now()));
     }
 }

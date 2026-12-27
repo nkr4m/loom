@@ -55,6 +55,7 @@ public class SagaExecutionEngine {
 
     /**
      * Crash recovery entry point: resumes a workflow tree from its root pathKey.
+     * Expects the caller (such as SagaRecoverySweeper) to have already fenced the root lease.
      */
     public CompletableFuture<Void> resumeWorkflow(String rootPathKey) {
         return CompletableFuture.runAsync(() -> {
@@ -72,12 +73,19 @@ public class SagaExecutionEngine {
 
             String workerId = leaseManager.getWorkerId();
             try {
-                resumeNodeSync(rootPathKey);
+                resumeNodeSync(rootPathKey, true);
             } catch (Exception e) {
                 log.error("Resumed workflow [{}] failed. Ensuring subtree compensation.", rootPathKey, e);
                 compensationEngine.compensateSubtree(rootPathKey);
-                String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+
                 SagaNode latest = store.findByPathKey(rootPathKey).orElse(root);
+                if (!workerId.equals(latest.getLockedBy())) {
+                    log.warn("Skipping terminal transition for [{}] — worker={} no longer owns lease (owner={})",
+                            rootPathKey, workerId, latest.getLockedBy());
+                    throw (e instanceof LoomException le) ? le : new LoomException("Workflow resume failed", e);
+                }
+
+                String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 if (latest.getState() == SagaNodeState.RUNNING) {
                     store.transitionStateWithError(rootPathKey, workerId,
                             SagaNodeState.RUNNING, SagaNodeState.ABORTED, error);
@@ -107,9 +115,10 @@ public class SagaExecutionEngine {
             return;
         }
 
+        SagaNode claimedNode = store.findByPathKey(pathKey).orElse(node);
         leaseManager.track(pathKey);
         try {
-            runClaimedNode(node, workerId);
+            runClaimedNode(claimedNode, workerId);
         } finally {
             leaseManager.untrack(pathKey);
         }
@@ -153,7 +162,7 @@ public class SagaExecutionEngine {
         log.info("Completed node [{}] ({}ms)", pathKey, durationMs);
     }
 
-    private void resumeNodeSync(String pathKey) {
+    private void resumeNodeSync(String pathKey, boolean leaseAlreadyOwned) {
         SagaNode node = store.findByPathKey(pathKey)
                 .orElseThrow(() -> new LoomException("SagaNode missing during recovery: " + pathKey));
 
@@ -164,21 +173,26 @@ public class SagaExecutionEngine {
 
             case RUNNING -> {
                 String workerId = leaseManager.getWorkerId();
-                boolean stolen = store.stealExpiredLease(
-                        pathKey,
-                        SagaNodeState.RUNNING,
-                        workerId,
-                        leaseManager.computeLeaseExpiry());
-                if (!stolen) {
-                    log.debug("Recovery skipping RUNNING node [{}] — lease is still active on another worker", pathKey);
-                    return;
+                boolean ownsLease = leaseAlreadyOwned && workerId.equals(node.getLockedBy());
+                if (!ownsLease) {
+                    boolean stolen = store.stealExpiredLease(
+                            pathKey,
+                            SagaNodeState.RUNNING,
+                            workerId,
+                            leaseManager.computeLeaseExpiry());
+                    if (!stolen) {
+                        log.debug("Recovery skipping RUNNING node [{}] — lease is still active on another worker", pathKey);
+                        return;
+                    }
+                    node = store.findByPathKey(pathKey).orElse(node);
                 }
 
                 leaseManager.track(pathKey);
                 try {
                     List<SagaNode> existingChildren = store.findDirectChildren(node);
                     if (existingChildren.isEmpty()) {
-                        log.info("Recovery re-executing stuck RUNNING node [{}] (lease stolen)", pathKey);
+                        log.info("Recovery re-executing stuck RUNNING node [{}] (lease owned by {})",
+                                pathKey, workerId);
                         runClaimedNode(node, workerId);
                     } else {
                         BatchPolicy policy = node.resolveBatchPolicy();
@@ -191,7 +205,7 @@ public class SagaExecutionEngine {
 
                         long startMs = System.currentTimeMillis();
                         try {
-                            dispatchChildren(incomplete, policy, this::resumeNodeSync);
+                            dispatchChildren(incomplete, policy, childKey -> resumeNodeSync(childKey, false));
                         } catch (Exception e) {
                             handleChildBatchFailure(node, workerId, e);
                             return;
